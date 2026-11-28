@@ -458,8 +458,8 @@ export function RoomScreen({
                 className={
                   isHybridLayout
                     ? mobileVideoChatOpen
-                      ? 'order-2 md:order-1 flex-1 md:flex-none md:w-[20%] md:min-w-[230px] flex flex-col min-h-0 min-w-0 md:border-r md:border-slate-200 dark:md:border-[#2E3248]'
-                      : 'hidden md:order-1 md:flex md:flex-none md:w-[20%] md:min-w-[230px] md:flex-col md:min-h-0 md:min-w-0 md:border-r md:border-slate-200 dark:md:border-[#2E3248]'
+                      ? 'order-2 flex-1 md:flex-none md:w-[20%] md:min-w-[230px] flex flex-col min-h-0 min-w-0 md:border-l md:border-slate-200 dark:md:border-[#2E3248]'
+                      : 'hidden md:order-2 md:flex md:flex-none md:w-[20%] md:min-w-[230px] md:flex-col md:min-h-0 md:min-w-0 md:border-l md:border-slate-200 dark:md:border-[#2E3248]'
                     : 'flex-1 flex flex-col min-h-0 min-w-0'
                 }
               >
