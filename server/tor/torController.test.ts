@@ -29,6 +29,8 @@ import {
 } from './controlProtocol';
 import {
   BUILTIN_SNOWFLAKE_BRIDGES,
+  DEFAULT_BOOTSTRAP_STALL_TIMEOUT_MS,
+  DEFAULT_BRIDGE_BOOTSTRAP_STALL_TIMEOUT_MS,
   DEFAULT_BRIDGE_STARTUP_TIMEOUT_MS,
   DEFAULT_STARTUP_TIMEOUT_MS,
   TOR_DATA_DIR_PREFIX,
@@ -39,6 +41,7 @@ import {
   resolveLyrebirdBinary,
   resolveTorBinary,
   sanitizeCustomBridgeLines,
+  type TorLogEvent,
   type TorProgressEvent,
   type TorStallEvent,
 } from './torController';
@@ -1496,5 +1499,238 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
     await expect(startPromise).resolves.toBe(`http://${serviceId}.onion`);
     expect(controller.getState().stalled).toBe(false);
     await controller.stop();
+  });
+
+  it('defaults stallTimeoutMs to 120_000 ms for snowflake/custom bridges and avoids false stall at 25s', async () => {
+    expect(DEFAULT_BOOTSTRAP_STALL_TIMEOUT_MS).toBe(25_000);
+    expect(DEFAULT_BRIDGE_BOOTSTRAP_STALL_TIMEOUT_MS).toBe(120_000);
+
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+    });
+    const root = makeTempDir();
+    const torDir = join(root, 'tor');
+    const ptDir = join(torDir, 'pluggable_transports');
+    mkdirSync(ptDir, { recursive: true });
+    const torBin = createExecutable(join(torDir, 'tor'));
+    createExecutable(join(ptDir, 'lyrebird'));
+
+    const directController = new TorController({
+      localPort: 3001,
+      dataDir: join(root, 'tmp-direct'),
+      torBinaryPath: torBin,
+      bridgeMode: 'direct',
+      platform: 'linux',
+    });
+    expect(directController.stallTimeoutMs).toBe(25_000);
+
+    const customController = new TorController({
+      localPort: 3001,
+      dataDir: join(root, 'tmp-custom'),
+      torBinaryPath: torBin,
+      bridgeMode: 'custom',
+      customBridges: 'obfs4 198.51.100.10:443 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA cert=test iat-mode=0',
+      platform: 'linux',
+    });
+    expect(customController.stallTimeoutMs).toBe(120_000);
+
+    const cookie = Buffer.alloc(32, 0x34);
+    const serverNonce = Buffer.alloc(32, 0x45);
+    const serviceId = 'vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd';
+    const [clientStream, serverStream] = createDuplexPair();
+
+    let buf = '';
+    serverStream.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8');
+      while (buf.includes('\r\n')) {
+        const idx = buf.indexOf('\r\n');
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        if (line.startsWith('AUTHCHALLENGE SAFECOOKIE ')) {
+          const clientNonce = Buffer.from(line.slice('AUTHCHALLENGE SAFECOOKIE '.length).trim(), 'hex');
+          const serverHash = computeSafeCookieServerHash(cookie, clientNonce, serverNonce);
+          serverStream.write(
+            `250 AUTHCHALLENGE SERVERHASH=${serverHash.toString('hex')} SERVERNONCE=${serverNonce.toString('hex')}\r\n`,
+          );
+        } else if (line.startsWith('AUTHENTICATE ') || line.startsWith('SETEVENTS ') || line.startsWith('DEL_ONION ')) {
+          serverStream.write('250 OK\r\n');
+        } else if (line.startsWith('ADD_ONION ')) {
+          serverStream.write(`250-ServiceID=${serviceId}\r\n250 OK\r\n`);
+          serverStream.write(
+            '650 STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=10 TAG=conn_done SUMMARY="Connected to a relay"\r\n',
+          );
+        } else if (line === 'SIGNAL SHUTDOWN') {
+          serverStream.write('250 closing\r\n');
+        }
+      }
+    });
+
+    const controller = new TorController({
+      localPort: 3001,
+      dataDir: join(root, 'tmp-snowflake'),
+      torBinaryPath: torBin,
+      bridgeMode: 'snowflake',
+      platform: 'linux',
+      startupTimeoutMs: 180_000,
+      controlFilePollIntervalMs: 10,
+      stopTimeoutMs: 50,
+      spawnFn: createMockSpawnWithTorrcCapture(cookie, 49903),
+      connectFn: () => clientStream,
+    });
+    expect(controller.stallTimeoutMs).toBe(120_000);
+
+    const stalls: TorStallEvent[] = [];
+    controller.on('stall', (evt: TorStallEvent) => stalls.push(evt));
+
+    let progress10Resolve!: () => void;
+    const progress10Promise = new Promise<void>((resolve) => {
+      progress10Resolve = resolve;
+    });
+    controller.on('progress', (evt: TorProgressEvent) => {
+      if (evt.progress >= 10) progress10Resolve();
+    });
+
+    const startPromise = controller.start();
+
+    // Flush real async fs I/O (purgeStaleTorDataDirs, writeFile, readFile) while fake timers are active
+    let reached10 = false;
+    progress10Promise.then(() => {
+      reached10 = true;
+    });
+    for (let i = 0; i < 200 && !reached10; i++) {
+      await new Promise((r) => setImmediate(r));
+      await vi.advanceTimersByTimeAsync(15);
+    }
+    expect(controller.getState().bootstrapProgress).toBe(10);
+
+    // Advance past the direct-mode 25s stall window: Snowflake must NOT stall at 30s
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(stalls).toEqual([]);
+    expect(controller.getState().stalled).toBe(false);
+
+    // Advance past the 120s bridge stall window: stall should now be emitted
+    await vi.advanceTimersByTimeAsync(95_000);
+    expect(stalls).toHaveLength(1);
+    expect(stalls[0]).toMatchObject({
+      reason: 'bootstrap_stalled',
+      bridgeMode: 'snowflake',
+      progress: 10,
+      tag: 'conn_done',
+    });
+
+    serverStream.write(
+      '650 STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"\r\n',
+    );
+    serverStream.write(`650 HS_DESC UPLOADED ${serviceId} NO_AUTH $HSD1\r\n`);
+
+    await expect(startPromise).resolves.toBe(`http://${serviceId}.onion`);
+    expect(controller.getState().stalled).toBe(false);
+
+    const stopPromise = controller.stop();
+    await vi.advanceTimersByTimeAsync(100);
+    await stopPromise;
+  });
+
+  it('drains heavy Tor stdout output (>256 KB) without deadlocking and emits redacted log events', async () => {
+    const root = makeTempDir();
+    const dataDir = join(root, 'tor-stdout-drain');
+    const cookie = Buffer.alloc(32, 0x7a);
+    const serverNonce = Buffer.alloc(32, 0x8b);
+    const serviceId = 'pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd';
+
+    const tcpServer = net.createServer((socket) => {
+      let buf = '';
+      let lastClientNonce = Buffer.alloc(0);
+
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8');
+        while (buf.includes('\r\n')) {
+          const idx = buf.indexOf('\r\n');
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+
+          if (line.startsWith('AUTHCHALLENGE SAFECOOKIE ')) {
+            lastClientNonce = Buffer.from(line.slice('AUTHCHALLENGE SAFECOOKIE '.length).trim(), 'hex');
+            const serverHash = computeSafeCookieServerHash(cookie, lastClientNonce, serverNonce);
+            socket.write(
+              `250 AUTHCHALLENGE SERVERHASH=${serverHash.toString('hex')} SERVERNONCE=${serverNonce.toString('hex')}\r\n`,
+            );
+          } else if (line.startsWith('AUTHENTICATE ')) {
+            const authHex = line.slice('AUTHENTICATE '.length).trim().toLowerCase();
+            const expected = computeSafeCookieClientHash(cookie, lastClientNonce, serverNonce).toString('hex');
+            socket.write(authHex === expected ? '250 OK\r\n' : '515 Authentication failed\r\n');
+          } else if (line === 'SETEVENTS STATUS_CLIENT HS_DESC') {
+            socket.write('250 OK\r\n');
+          } else if (line.startsWith('ADD_ONION ')) {
+            socket.write(`250-ServiceID=${serviceId}\r\n250 OK\r\n`);
+            socket.write('650 STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"\r\n');
+            socket.write(`650 HS_DESC UPLOADED ${serviceId} NO_AUTH $HSD1\r\n`);
+          } else if (line.startsWith('DEL_ONION ')) {
+            socket.write('250 OK\r\n');
+          } else if (line === 'SIGNAL SHUTDOWN') {
+            socket.write('250 closing connection\r\n');
+            socket.end();
+          }
+        }
+      });
+    });
+
+    await new Promise<void>((resolve) => {
+      tcpServer.listen(0, '127.0.0.1', () => resolve());
+    });
+
+    const address = tcpServer.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP server address');
+    }
+
+    const cookieHex = cookie.toString('hex');
+    const noisyTorBin = join(root, 'noisy-tor');
+    const noisyScript = `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const fIdx = args.indexOf('-f');
+if (fIdx === -1 || !args[fIdx + 1]) process.exit(2);
+const torrc = fs.readFileSync(args[fIdx + 1], 'utf8');
+const portFileMatch = /^ControlPortWriteToFile\\s+(.+)$/m.exec(torrc);
+const cookieFileMatch = /^CookieAuthFile\\s+(.+)$/m.exec(torrc);
+if (!portFileMatch || !cookieFileMatch) process.exit(3);
+const pad = 'x'.repeat(240);
+for (let i = 0; i < 1200; i++) {
+  process.stdout.write('[notice] Managed proxy lyrebird status #' + i + ' bridge=198.51.100.77:443 ' + pad + '\\n');
+}
+fs.writeFileSync(cookieFileMatch[1].trim(), Buffer.from('${cookieHex}', 'hex'));
+fs.writeFileSync(portFileMatch[1].trim(), 'PORT=127.0.0.1:${address.port}\\n');
+setInterval(() => {}, 1000);
+process.on('SIGTERM', () => process.exit(0));
+`;
+    writeFileSync(noisyTorBin, noisyScript, 'utf8');
+    chmodSync(noisyTorBin, 0o755);
+
+    const controller = new TorController({
+      localPort: 3001,
+      dataDir,
+      torBinaryPath: noisyTorBin,
+      startupTimeoutMs: 5000,
+      controlFilePollIntervalMs: 10,
+      stopTimeoutMs: 500,
+    });
+
+    const logs: TorLogEvent[] = [];
+    controller.on('log', (entry: TorLogEvent) => logs.push(entry));
+
+    try {
+      const onion = await controller.start();
+      expect(onion).toBe(`http://${serviceId}.onion`);
+      expect(logs.length).toBeGreaterThanOrEqual(1200);
+      expect(logs.some((l) => l.stream === 'stdout' && l.line.includes('[REDACTED_IP]'))).toBe(true);
+      expect(logs.some((l) => l.line.includes('198.51.100.77'))).toBe(false);
+
+      await controller.stop();
+      expect(existsSync(dataDir)).toBe(false);
+    } finally {
+      await controller.stop().catch(() => {});
+      await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+    }
   });
 });

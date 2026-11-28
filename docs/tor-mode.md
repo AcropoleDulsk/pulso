@@ -31,7 +31,7 @@ Comportamento de segurança e diagnóstico:
 - **Resolução direta de `lyrebird`:** `resolveLyrebirdBinary` localiza `pluggable_transports/lyrebird` (`lyrebird.exe` no Windows) de forma relativa ao binário `tor`, sem depender de `pt_config.json`.
 - **Antes do `spawn`:** `UseBridges 1`, `ClientTransportPlugin` e linhas `Bridge` são gravados no `torrc` efêmero antes de iniciar o processo Tor (nunca via `SETCONF` pós-arranque).
 - **Sanitização estrita:** todas as linhas coladas passam por validação anti-injeção para impedir quebras de linha ou diretivas arbitrárias no `torrc`.
-- **Tempo limite e detecção de travamento:** o tempo limite sobe para `180s` quando bridges estão ativas; se o modo direto travar abaixo de 25% por `25s` (ou emitir `WARN BOOTSTRAP`), o aplicativo oferece reinício em 1 clique com **Snowflake**.
+- **Tempo limite e detecção de travamento:** o tempo limite sobe para `180s` quando bridges estão ativas; se o modo direto travar abaixo de 25% por `25s` (ou `120s` quando bridges `snowflake` ou `custom` estiverem ativas, ou ainda ao emitir `WARN BOOTSTRAP`), o aplicativo oferece reinício em 1 clique com **Snowflake** ou uso de bridge personalizada.
 - **Zero rastros de diagnóstico:** `lyrebird` é invocado sem `-enableLogging` nem `-unsafeLogging`, e `redactSensitiveNetworkInfo` mascara IPs de bridges em avisos de erro.
 
 ## Resolução do binário `tor`

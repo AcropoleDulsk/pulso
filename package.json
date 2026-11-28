@@ -16,6 +16,7 @@
     "start:tor": "tsx server/torLauncher.ts",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:snowflake": "PULSO_LIVE_TOR_TEST=1 vitest run server/tor/snowflake.live.test.ts",
     "test:watch": "vitest",
     "test:e2e": "playwright test"
   },

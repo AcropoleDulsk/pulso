@@ -569,7 +569,10 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               )}
 
               {/* Tor Progress Stages */}
-              {(state.phase === 'bootstrapping' || state.phase === 'starting' || state.phase === 'ready') && (
+              {(state.phase === 'bootstrapping' ||
+                state.phase === 'starting' ||
+                state.phase === 'stalled' ||
+                state.phase === 'ready') && (
                 <div className="rounded-2xl border border-line bg-surface-2/60 p-3">
                   <div className="flex items-center justify-between text-xs font-medium text-ink">
                     <span>{dt.tor.phases[state.torPhase]}</span>

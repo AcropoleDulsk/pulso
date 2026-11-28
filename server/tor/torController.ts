@@ -17,6 +17,7 @@ import {
 export const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 export const DEFAULT_BRIDGE_STARTUP_TIMEOUT_MS = 180_000;
 export const DEFAULT_BOOTSTRAP_STALL_TIMEOUT_MS = 25_000;
+export const DEFAULT_BRIDGE_BOOTSTRAP_STALL_TIMEOUT_MS = 120_000;
 const DEFAULT_POLL_INTERVAL_MS = 25;
 const DEFAULT_STOP_TIMEOUT_MS = 3_000;
 const CONTROL_COMMAND_SHUTDOWN_TIMEOUT_MS = 1_500;
@@ -67,6 +68,11 @@ export interface TorStallEvent {
   tag?: string;
   summary?: string;
   bootstrapReason?: string;
+}
+
+export interface TorLogEvent {
+  stream: 'stdout' | 'stderr';
+  line: string;
 }
 
 export interface TorControllerState {
@@ -490,6 +496,7 @@ export class TorController extends EventEmitter {
   private child?: ChildProcess;
   private childExitError?: Error;
   private client?: ControlPortClient;
+  private stdoutTail = '';
   private stderrTail = '';
   private startPromise?: Promise<string>;
   private stopPromise?: Promise<void>;
@@ -516,6 +523,15 @@ export class TorController extends EventEmitter {
       (this.configuredBridgeMode !== 'direct'
         ? DEFAULT_BRIDGE_STARTUP_TIMEOUT_MS
         : DEFAULT_STARTUP_TIMEOUT_MS)
+    );
+  }
+
+  get stallTimeoutMs(): number {
+    return (
+      this.options.stallTimeoutMs ??
+      (this.configuredBridgeMode !== 'direct'
+        ? DEFAULT_BRIDGE_BOOTSTRAP_STALL_TIMEOUT_MS
+        : DEFAULT_BOOTSTRAP_STALL_TIMEOUT_MS)
     );
   }
 
@@ -707,6 +723,7 @@ export class TorController extends EventEmitter {
   private spawnTorProcess(torBinary: string, torrcPath: string): void {
     const spawnImpl = this.options.spawnFn ?? spawn;
     this.childExitError = undefined;
+    this.stdoutTail = '';
     this.stderrTail = '';
 
     const child = spawnImpl(torBinary, ['-f', torrcPath], {
@@ -714,10 +731,49 @@ export class TorController extends EventEmitter {
     });
     this.child = child;
 
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-      this.stderrTail = (this.stderrTail + text).slice(-MAX_STDERR_CHARS);
-    });
+    const attachStreamDrain = (
+      stream: NodeJS.ReadableStream | null | undefined,
+      streamName: 'stdout' | 'stderr',
+    ) => {
+      if (!stream) return;
+      let lineBuffer = '';
+
+      const emitRedactedLine = (rawLine: string) => {
+        const trimmed = rawLine.trim();
+        if (!trimmed) return;
+        this.emit('log', {
+          stream: streamName,
+          line: redactSensitiveNetworkInfo(trimmed),
+        } satisfies TorLogEvent);
+      };
+
+      stream.on('data', (chunk: Buffer | string) => {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        if (streamName === 'stdout') {
+          this.stdoutTail = (this.stdoutTail + text).slice(-MAX_STDERR_CHARS);
+        } else {
+          this.stderrTail = (this.stderrTail + text).slice(-MAX_STDERR_CHARS);
+        }
+
+        lineBuffer += text;
+        const lines = lineBuffer.split(/\r?\n/);
+        lineBuffer = lines.pop() ?? '';
+        for (const line of lines) {
+          emitRedactedLine(line);
+        }
+      });
+
+      stream.once('end', () => {
+        if (lineBuffer) {
+          emitRedactedLine(lineBuffer);
+          lineBuffer = '';
+        }
+      });
+    };
+
+    // Tor logs notices (including lyrebird status) to stdout by default; drain both pipes so the OS pipe buffer never fills and deadlocks Tor.
+    attachStreamDrain(child.stdout, 'stdout');
+    attachStreamDrain(child.stderr, 'stderr');
 
     child.once('error', (err) => {
       this.childExitError = new Error(
@@ -728,8 +784,9 @@ export class TorController extends EventEmitter {
     child.once('exit', (code, signal) => {
       if (!this.stopping && this.currentStatus !== 'ready') {
         const detailParts: string[] = [];
-        if (this.stderrTail.trim()) {
-          detailParts.push(redactSensitiveNetworkInfo(this.stderrTail.trim()));
+        const diagnosticTail = this.stderrTail.trim() || this.stdoutTail.trim();
+        if (diagnosticTail) {
+          detailParts.push(redactSensitiveNetworkInfo(diagnosticTail));
         }
         const platform = this.options.platform ?? process.platform;
         if (signal === 'SIGKILL' && platform === 'darwin') {
@@ -786,7 +843,7 @@ export class TorController extends EventEmitter {
     let settled = false;
     let resolveFn!: () => void;
     let rejectFn!: (err: Error) => void;
-    const stallTimeoutMs = this.options.stallTimeoutMs ?? DEFAULT_BOOTSTRAP_STALL_TIMEOUT_MS;
+    const stallTimeoutMs = this.stallTimeoutMs;
     let lastLowProgressAt = Date.now();
     let bootstrapStallEmitted = false;
 
