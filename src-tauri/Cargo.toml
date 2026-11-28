@@ -1,6 +1,6 @@
 [package]
 name = "pulso-desktop"
-version = "0.1.0"
+version = "0.1.1"
 description = "PULSO ephemeral 1:1 desktop orchestrator (Tor & Local/Tunnel)"
 authors = ["PULSO Contributors"]
 edition = "2021"
