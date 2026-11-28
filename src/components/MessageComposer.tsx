@@ -13,9 +13,14 @@ const COMMON_EMOJIS = ['😀', '😂', '👍', '❤️', '🙏', '🔥', '🎉',
 interface MessageComposerProps {
   onSendMessage: (text: string) => Promise<void>;
   onTypingChange?: (isTyping: boolean) => void;
+  compact?: boolean;
 }
 
-export function MessageComposer({ onSendMessage, onTypingChange }: MessageComposerProps) {
+export function MessageComposer({
+  onSendMessage,
+  onTypingChange,
+  compact = false,
+}: MessageComposerProps) {
   const { t } = useI18n();
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
@@ -79,11 +84,15 @@ export function MessageComposer({ onSendMessage, onTypingChange }: MessageCompos
   return (
     <form
       onSubmit={handleSubmit}
-      className="pulso-print-hide shrink-0 bg-white dark:bg-[#1A1C2A] border-t border-slate-200 dark:border-[#2A2D42] px-3 sm:px-6 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:py-3.5 transition-colors"
+      className={`pulso-print-hide shrink-0 bg-white dark:bg-[#1A1C2A] border-t border-slate-200 dark:border-[#2A2D42] pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] transition-colors ${
+        compact ? 'px-2.5 sm:py-2.5' : 'px-3 sm:px-6 sm:py-3.5'
+      }`}
     >
       <div
         ref={controlsContainerRef}
-        className="relative flex items-end gap-1.5 rounded-2xl border border-slate-200 dark:border-[#2E3248] bg-slate-50/70 dark:bg-[#232638] px-3.5 py-2 focus-within:border-[#5B3DF5] dark:focus-within:border-[#6344F5] focus-within:bg-white dark:focus-within:bg-[#25283D] focus-within:ring-2 focus-within:ring-[#5B3DF5]/15 transition"
+        className={`relative flex items-end rounded-2xl border border-slate-200 dark:border-[#2E3248] bg-slate-50/70 dark:bg-[#232638] focus-within:border-[#5B3DF5] dark:focus-within:border-[#6344F5] focus-within:bg-white dark:focus-within:bg-[#25283D] focus-within:ring-2 focus-within:ring-[#5B3DF5]/15 transition ${
+          compact ? 'gap-1 px-2.5 py-1.5' : 'gap-1.5 px-3.5 py-2'
+        }`}
       >
         <textarea
           ref={textareaRef}
@@ -97,7 +106,7 @@ export function MessageComposer({ onSendMessage, onTypingChange }: MessageCompos
             onTypingChange?.(nextValue.trim().length > 0);
           }}
           onKeyDown={handleKeyDown}
-          className="flex-1 resize-none bg-transparent py-1.5 text-sm text-[#111827] dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none max-h-32"
+          className="min-w-0 flex-1 self-center resize-none bg-transparent py-1.5 text-sm leading-5 text-[#111827] dark:text-slate-100 placeholder:truncate placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none max-h-32"
         />
 
         {attachmentNoticeOpen && (

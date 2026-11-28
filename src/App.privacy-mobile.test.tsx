@@ -296,7 +296,7 @@ describe('Ticket 08: Anti-printscreen, Privacy Settings & Mobile Responsive UX',
 
     const stage = await host.findByRole('region', { name: /iniciar chamada de vídeo/i });
     expect(stage.className).toContain('flex-1');
-    expect(stage.className).toContain('md:h-[44%]');
+    expect(stage.className).toContain('md:w-[80%]');
 
     const mobileMsgToggle = within(stage).getByRole('button', {
       name: /mensagens efêmeras/i,

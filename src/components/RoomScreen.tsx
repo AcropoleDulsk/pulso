@@ -190,11 +190,12 @@ export function RoomScreen({
       <MessageComposer
         onSendMessage={onSendMessage}
         onTypingChange={onTypingChange}
+        compact={isHybridLayout || isFocusLayout}
       />
     </>
   );
   return (
-    <div className="h-screen w-full flex overflow-hidden bg-[#F8F9FC] dark:bg-[#1A1C2A] transition-colors">
+    <div className="h-dvh w-full flex overflow-hidden bg-[#F8F9FC] dark:bg-[#1A1C2A] transition-colors">
       <div className="pulso-print-notice" aria-hidden="true">
         {t.privacy.printBlockedNotice}
       </div>
@@ -446,37 +447,47 @@ export function RoomScreen({
           </div>
         ) : (
           <>
-            {isHybridLayout && videoCall && (
-              <VideoCallStage
-                layout="hybrid"
-                localName={localParticipant.displayName}
-                remoteName={remoteName}
-                localStream={videoCall.snapshot.localStream}
-                remoteStream={videoCall.snapshot.remoteStream}
-                micEnabled={videoCall.snapshot.micEnabled}
-                cameraEnabled={videoCall.snapshot.cameraEnabled}
-                screenSharing={videoCall.snapshot.screenSharing}
-                remoteInCall={videoCall.snapshot.remoteInCall}
-                remoteMicMuted={videoCall.snapshot.remoteMicMuted}
-                remoteCameraOff={videoCall.snapshot.remoteCameraOff}
-                onToggleMic={() => void videoCall.toggleMic()}
-                onToggleCamera={() => void videoCall.toggleCamera()}
-                onToggleScreenShare={() => void videoCall.toggleScreenShare()}
-                onEndCall={() => void videoCall.endCall()}
-                onChangeLayout={videoCall.setLayout}
-                mobileMessagesOpen={mobileVideoChatOpen}
-                onToggleMobileMessages={() => setMobileVideoChatOpen((prev) => !prev)}
-              />
-            )}
-
             <div
               className={
-                isHybridLayout && !mobileVideoChatOpen
-                  ? 'hidden md:flex md:flex-1 md:flex-col md:min-h-0'
-                  : 'flex-1 flex flex-col min-h-0'
+                isHybridLayout
+                  ? 'flex-1 flex flex-col md:flex-row min-h-0 min-w-0'
+                  : 'flex-1 flex flex-col min-h-0 min-w-0'
               }
             >
-              {messageSection}
+              <div
+                className={
+                  isHybridLayout
+                    ? mobileVideoChatOpen
+                      ? 'order-2 md:order-1 flex-1 md:flex-none md:w-[20%] md:min-w-[230px] flex flex-col min-h-0 min-w-0 md:border-r md:border-slate-200 dark:md:border-[#2E3248]'
+                      : 'hidden md:order-1 md:flex md:flex-none md:w-[20%] md:min-w-[230px] md:flex-col md:min-h-0 md:min-w-0 md:border-r md:border-slate-200 dark:md:border-[#2E3248]'
+                    : 'flex-1 flex flex-col min-h-0 min-w-0'
+                }
+              >
+                {messageSection}
+              </div>
+
+              {isHybridLayout && videoCall && (
+                <VideoCallStage
+                  layout="hybrid"
+                  localName={localParticipant.displayName}
+                  remoteName={remoteName}
+                  localStream={videoCall.snapshot.localStream}
+                  remoteStream={videoCall.snapshot.remoteStream}
+                  micEnabled={videoCall.snapshot.micEnabled}
+                  cameraEnabled={videoCall.snapshot.cameraEnabled}
+                  screenSharing={videoCall.snapshot.screenSharing}
+                  remoteInCall={videoCall.snapshot.remoteInCall}
+                  remoteMicMuted={videoCall.snapshot.remoteMicMuted}
+                  remoteCameraOff={videoCall.snapshot.remoteCameraOff}
+                  onToggleMic={() => void videoCall.toggleMic()}
+                  onToggleCamera={() => void videoCall.toggleCamera()}
+                  onToggleScreenShare={() => void videoCall.toggleScreenShare()}
+                  onEndCall={() => void videoCall.endCall()}
+                  onChangeLayout={videoCall.setLayout}
+                  mobileMessagesOpen={mobileVideoChatOpen}
+                  onToggleMobileMessages={() => setMobileVideoChatOpen((prev) => !prev)}
+                />
+              )}
             </div>
 
             {isPipLayout && videoCall && (

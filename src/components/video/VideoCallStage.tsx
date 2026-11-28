@@ -71,8 +71,8 @@ export function VideoCallStage({
     : isFocus
       ? 'relative flex-1 min-h-0 min-w-0 rounded-2xl overflow-hidden bg-[#141522] border border-slate-800/80 shadow-lg m-2 sm:m-4'
       : mobileMessagesOpen
-        ? 'relative shrink-0 h-44 md:h-[44%] md:min-h-[230px] md:max-h-[420px] rounded-2xl overflow-hidden bg-[#141522] border border-slate-800/80 shadow-md mx-2 sm:mx-5 mt-2 sm:mt-3'
-        : 'relative flex-1 min-h-0 md:flex-none md:h-[44%] md:min-h-[230px] md:max-h-[420px] rounded-2xl overflow-hidden bg-[#141522] border border-slate-800/80 shadow-md mx-2 sm:mx-5 my-2 md:my-0 md:mt-3';
+        ? 'order-1 md:order-2 relative shrink-0 h-44 md:h-auto md:flex-1 md:w-[80%] md:min-h-0 md:min-w-0 rounded-2xl overflow-hidden bg-[#141522] border border-slate-800/80 shadow-md mx-2 mt-2 md:m-3'
+        : 'order-1 md:order-2 relative flex-1 min-h-0 md:w-[80%] md:min-w-0 rounded-2xl overflow-hidden bg-[#141522] border border-slate-800/80 shadow-md mx-2 my-2 md:m-3';
 
   const layoutOptions: { id: CallLayout; label: string }[] = [
     { id: 'hybrid', label: t.videoCall.layoutHybrid },

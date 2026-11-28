@@ -145,7 +145,7 @@ export function EntryScreen({
           <div className="flex items-center gap-2">
             <div className="relative inline-flex items-center">
               <Globe
-                className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-ink-3"
+                className="pointer-events-none absolute left-3 z-10 h-3.5 w-3.5 text-ink-3"
                 aria-hidden="true"
               />
               <select

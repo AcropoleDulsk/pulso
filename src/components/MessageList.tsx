@@ -246,7 +246,7 @@ export function MessageList({
         {messages.map((message) => {
           const isOwn = message.senderId === localParticipantId;
           const senderLabel = isOwn ? t.room.you : message.senderName;
-          const avatarBg = isOwn ? 'bg-[#5B3DF5]' : 'bg-[#6344F5]';
+          const avatarBg = isOwn ? 'bg-[#3B82F6]' : 'bg-[#6344F5]';
           const bubbleClass = isOwn
             ? 'bg-[#EEF0FF] dark:bg-[#2D2856] text-[#111827] dark:text-[#F5F3FF] border border-[#5B3DF5]/15 dark:border-[#6344F5]/30'
             : 'bg-[#F1F3F8] dark:bg-[#232638] text-[#111827] dark:text-[#F1F5F9] border border-slate-200/70 dark:border-[#2E3248]';
@@ -257,7 +257,7 @@ export function MessageList({
                 className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${avatarBg}`}
                 aria-hidden="true"
               >
-                {getInitials(isOwn ? senderLabel : message.senderName)}
+                {getInitials(message.senderName)}
               </div>
               <div className="min-w-0 max-w-xl">
                 <div className="flex items-baseline gap-2 mb-1">
