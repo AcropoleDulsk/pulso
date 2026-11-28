@@ -317,6 +317,20 @@ function formatTorrcPath(filePath: string): string {
 }
 
 /**
+ * Formats the Pluggable Transport executable for `ClientTransportPlugin ... exec`.
+ * Tor's `ClientTransportPlugin` parser splits on whitespace without unquoting `"..."`,
+ * so paths containing spaces must use a space-free relative name resolved from `cwd`.
+ */
+function formatClientTransportExecPath(binaryPath: string): string {
+  if (!/[\s"\\]/.test(binaryPath)) {
+    return binaryPath;
+  }
+  const isWindowsPath = /^[A-Za-z]:[\\/]/.test(binaryPath) || binaryPath.includes('\\');
+  const base = isWindowsPath ? path.win32.basename(binaryPath) : path.basename(binaryPath);
+  return isWindowsPath ? base : `./${base}`;
+}
+
+/**
  * Generates an isolated torrc configuration with SocksPort disabled, cookie-authenticated
  * ControlPort, and optional pre-spawn Pluggable Transport (`lyrebird`) bridge directives.
  */
@@ -343,7 +357,7 @@ export function buildTorrcContent(options: {
     }
     lines.push('UseBridges 1');
     lines.push(
-      `ClientTransportPlugin ${BRIDGE_CLIENT_TRANSPORT_PLUGINS} exec ${formatTorrcPath(options.lyrebirdBinaryPath)}`,
+      `ClientTransportPlugin ${BRIDGE_CLIENT_TRANSPORT_PLUGINS} exec ${formatClientTransportExecPath(options.lyrebirdBinaryPath)}`,
     );
     for (const bridgeLine of options.bridgeLines) {
       lines.push(`Bridge ${bridgeLine}`);
@@ -656,7 +670,7 @@ export class TorController extends EventEmitter {
         ensureDarwinBinarySigned(lyrebirdBinaryPath, platform, execFileImpl);
       }
 
-      this.spawnTorProcess(torBinary, torrcPath);
+      this.spawnTorProcess(torBinary, torrcPath, lyrebirdBinaryPath);
 
       const { endpoint, cookieBytes } = await this.waitForControlArtifacts(
         controlPortFile,
@@ -720,15 +734,28 @@ export class TorController extends EventEmitter {
     }
   }
 
-  private spawnTorProcess(torBinary: string, torrcPath: string): void {
+  private spawnTorProcess(
+    torBinary: string,
+    torrcPath: string,
+    lyrebirdBinaryPath?: string,
+  ): void {
     const spawnImpl = this.options.spawnFn ?? spawn;
     this.childExitError = undefined;
     this.stdoutTail = '';
     this.stderrTail = '';
 
-    const child = spawnImpl(torBinary, ['-f', torrcPath], {
+    // When lyrebird lives in a directory whose path contains spaces, Tor's
+    // ClientTransportPlugin parser cannot handle a quoted exec path.  The
+    // torrc uses `exec ./lyrebird` and we pass its parent directory as the
+    // working directory of the Tor daemon so the relative reference resolves.
+    const spawnOptions: { stdio: ['ignore', 'pipe', 'pipe']; cwd?: string } = {
       stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    };
+    if (lyrebirdBinaryPath && /[\s"\\]/.test(lyrebirdBinaryPath)) {
+      spawnOptions.cwd = path.dirname(lyrebirdBinaryPath);
+    }
+
+    const child = spawnImpl(torBinary, ['-f', torrcPath], spawnOptions);
     this.child = child;
 
     const attachStreamDrain = (

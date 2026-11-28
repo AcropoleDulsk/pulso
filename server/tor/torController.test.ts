@@ -1039,8 +1039,8 @@ describe('sanitizeCustomBridgeLines and bridge torrc generation', () => {
     );
   });
 
-  it('writes UseBridges 1, ClientTransportPlugin without logging flags, and escaped lyrebird path in torrc', () => {
-    const torrc = buildTorrcContent({
+  it('writes UseBridges 1, ClientTransportPlugin without logging flags, and space-free relative lyrebird exec when path has spaces', () => {
+    const winTorrc = buildTorrcContent({
       dataDir: '/tmp/pulso-tor-123',
       controlPortFile: '/tmp/pulso-tor-123/control.port',
       cookieFile: '/tmp/pulso-tor-123/control_auth_cookie',
@@ -1048,15 +1048,27 @@ describe('sanitizeCustomBridgeLines and bridge torrc generation', () => {
       bridgeLines: BUILTIN_SNOWFLAKE_BRIDGES,
     });
 
-    expect(torrc).toContain('UseBridges 1');
-    expect(torrc).toContain(
-      'ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec "C:\\\\Program Files\\\\PULSO\\\\tor\\\\pluggable_transports\\\\lyrebird.exe"',
+    expect(winTorrc).toContain('UseBridges 1');
+    expect(winTorrc).toContain(
+      'ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec lyrebird.exe',
     );
-    expect(torrc).not.toContain('-enableLogging');
-    expect(torrc).not.toContain('-unsafeLogging');
+    expect(winTorrc).not.toContain('-enableLogging');
+    expect(winTorrc).not.toContain('-unsafeLogging');
     for (const line of BUILTIN_SNOWFLAKE_BRIDGES) {
-      expect(torrc).toContain(`Bridge ${line}`);
+      expect(winTorrc).toContain(`Bridge ${line}`);
     }
+
+    const macTorrc = buildTorrcContent({
+      dataDir: '/tmp/pulso-tor-123',
+      controlPortFile: '/tmp/pulso-tor-123/control.port',
+      cookieFile: '/tmp/pulso-tor-123/control_auth_cookie',
+      lyrebirdBinaryPath: '/Applications/PULSO Tor.app/Contents/Resources/tor/pluggable_transports/lyrebird',
+      bridgeLines: BUILTIN_SNOWFLAKE_BRIDGES,
+    });
+
+    expect(macTorrc).toContain(
+      'ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ./lyrebird',
+    );
   });
 });
 
@@ -1731,6 +1743,92 @@ process.on('SIGTERM', () => process.exit(0));
     } finally {
       await controller.stop().catch(() => {});
       await new Promise<void>((resolve) => tcpServer.close(() => resolve()));
+    }
+  });
+
+  it('spawns tor with cwd set to lyrebird directory when lyrebirdBinaryPath contains spaces', async () => {
+    // Create a directory hierarchy with a space in the path to simulate PULSO Tor.app
+    const sandbox = mkdtempSync(join(tmpdir(), 'pulso-tor-space-cwd-'));
+    // Insert a space-containing segment after mkdtempSync (which produces a unique temp dir)
+    const appDir = join(sandbox, 'PULSO Tor.app', 'Contents', 'Resources', 'tor');
+    tempDirs.push(sandbox);
+    const ptDir = join(appDir, 'pluggable_transports');
+    mkdirSync(ptDir, { recursive: true });
+    const torBin = createExecutable(join(appDir, 'tor'));
+    const lyrebirdBin = createExecutable(join(ptDir, 'lyrebird'));
+
+    const dataDir = join(sandbox, 'data');
+    const cookie = Buffer.alloc(32, 0xAB);
+    const serverNonce = Buffer.alloc(32, 0xCD);
+    const serviceId = 'vww6ybal4bd7szmgncyruucpgfkqahzddi37ktceo3ah7ngmcopnpyyd';
+    const [clientStream, serverStream] = createDuplexPair();
+
+    let buf = '';
+    serverStream.on('data', (chunk: Buffer) => {
+      buf += chunk.toString('utf8');
+      while (buf.includes('\r\n')) {
+        const idx = buf.indexOf('\r\n');
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 2);
+        if (line.startsWith('AUTHCHALLENGE SAFECOOKIE ')) {
+          const clientNonce = Buffer.from(line.slice('AUTHCHALLENGE SAFECOOKIE '.length).trim(), 'hex');
+          const serverHash = computeSafeCookieServerHash(cookie, clientNonce, serverNonce);
+          serverStream.write(
+            `250 AUTHCHALLENGE SERVERHASH=${serverHash.toString('hex')} SERVERNONCE=${serverNonce.toString('hex')}\r\n`,
+          );
+        } else if (line.startsWith('AUTHENTICATE ') || line.startsWith('SETEVENTS ') || line.startsWith('DEL_ONION ')) {
+          serverStream.write('250 OK\r\n');
+        } else if (line.startsWith('ADD_ONION ')) {
+          serverStream.write(`250-ServiceID=${serviceId}\r\n250 OK\r\n`);
+          serverStream.write(
+            '650 STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"\r\n',
+          );
+          serverStream.write(`650 HS_DESC UPLOADED ${serviceId} NO_AUTH $HSD1\r\n`);
+        } else if (line === 'SIGNAL SHUTDOWN') {
+          serverStream.write('250 closing\r\n');
+        }
+      }
+    });
+
+    let observedCwd: string | undefined;
+    let observedTorrc = '';
+
+    const spawnFn = createMockSpawnWithTorrcCapture(cookie, 59501, {
+      onSpawn: (torrc, _mode, _dir) => {
+        observedTorrc = torrc;
+      },
+    }) as ReturnType<typeof vi.fn>;
+
+    // Wrap to also capture the cwd option
+    const originalSpawnFn = spawnFn;
+    const wrappedSpawnFn = vi.fn((_cmd: string, args: string[], opts?: { cwd?: string }) => {
+      observedCwd = opts?.cwd;
+      return originalSpawnFn(_cmd, args, opts);
+    }) as unknown as typeof import('node:child_process').spawn;
+
+    const controller = new TorController({
+      localPort: 3000,
+      dataDir,
+      torBinaryPath: torBin,
+      lyrebirdBinaryPath: lyrebirdBin,
+      bridgeMode: 'snowflake',
+      platform: 'linux', // skip codesign on darwin check
+      startupTimeoutMs: 5000,
+      controlFilePollIntervalMs: 10,
+      stopTimeoutMs: 200,
+      spawnFn: wrappedSpawnFn,
+      connectFn: () => clientStream,
+      execFileSyncFn: vi.fn() as unknown as typeof import('node:child_process').execFileSync,
+    });
+
+    try {
+      await controller.start();
+      expect(observedCwd).toBe(ptDir);
+      expect(observedTorrc).toContain(
+        'ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ./lyrebird',
+      );
+    } finally {
+      await controller.stop().catch(() => {});
     }
   });
 });
