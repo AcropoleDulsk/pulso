@@ -195,7 +195,13 @@ Todas las variables son opcionales en desarrollo local (consulta [deploy/.env.ex
 
 ## Seguridad
 
+Consulta [docs/SECURITY.md](./docs/SECURITY.md) y [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md) para conocer la arquitectura criptográfica (`P256-MLKEM1024`, `RTCRtpScriptTransform`, Hard Gate de **Código SAS** y verificación DTLS) y el modelo de amenazas.
+
 Por favor, **no** reportes vulnerabilidades de seguridad en issues públicas. Repórtalas de forma privada en [GitHub Security Advisories](https://github.com/gugaucb/pulso/security/advisories).
+
+## Aviso Legal y Carácter de Investigación
+
+Este proyecto fue desarrollado con fines exclusivamente académicos y de investigación en seguridad de la información y criptografía aplicada por un graduado en Ciencias de la Computación. **PULSO** y cualquier código, distribución o aplicación derivada se proporcionan **"tal cual"**, sin garantías de ningún tipo. Los autores y colaboradores **no se responsabilizan** por el uso de este proyecto, por implementaciones operadas por terceros ni por daños, pérdidas o usos indebidos derivados de la utilización de esta aplicación o de cualquier obra derivada.
 
 ## Licencia
 

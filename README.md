@@ -195,7 +195,13 @@ Contributions are welcome!
 
 ## Security
 
+See [docs/SECURITY.md](./docs/SECURITY.md) and [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md) for the cryptographic architecture (`P256-MLKEM1024`, `RTCRtpScriptTransform`, SAS Hard Gate, and DTLS verification) and threat model.
+
 Please **do not** report security vulnerabilities in public GitHub issues. Report suspected vulnerabilities privately through [GitHub Security Advisories](https://github.com/gugaucb/pulso/security/advisories) so maintainers can investigate and coordinate a fix before disclosure.
+
+## Research Nature & Disclaimer
+
+This project was developed for academic and research purposes in information security and applied cryptography by a Bachelor of Computer Science. **PULSO** and any source code, binary distribution, or derivative application are provided **"as is"**, without warranty of any kind, express or implied. The authors and contributors assume **no responsibility or liability** for the use of this project, third-party deployments, or any direct or indirect damages, losses, or misuse arising from the operation of this software or any derivative works.
 
 ## License
 

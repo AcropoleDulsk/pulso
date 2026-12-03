@@ -1,6 +1,6 @@
 # PULSO
 
-Comunicação efêmera 1:1 estilo Slack, sem cadastro, acessível por código alfanumérico, com texto cifrado ponta a ponta, chamada de vídeo opcional e suporte opcional à rede Tor.
+Comunicação efêmera 1:1 estilo Slack, sem cadastro, protegida por convite com segredo criptográfico, confirmação mútua de código visual, texto e áudio/vídeo cifrados de ponta a ponta, e suporte opcional à rede Tor.
 
 ## Language
 
@@ -9,19 +9,23 @@ Espaço temporário e privado de comunicação 1:1 (máximo dois **Participantes
 _Avoid_: Canal, grupo, chat, thread, workspace
 
 **Código da Sala**:
-Identificador alfanumérico curto e legível (ex.: `X9K2-P7M4`) que serve como único ingresso para entrar em uma **Sala**.
+Identificador alfanumérico curto e legível (ex.: `X9K2-P7M4`) que localiza publicamente uma **Sala** ativa, mas que só permite o ingresso quando acompanhado do respectivo **Segredo do Convite**.
 _Avoid_: Token, senha, chave de acesso, ID da sala
+
+**Segredo do Convite**:
+Segredo criptográfico efêmero gerado pelo **Anfitrião** na criação da **Sala** e compartilhado apenas com o **Convidado**, indispensável para comprovar autorização de ingresso e derivar a proteção ponta a ponta da **Sala**.
+_Avoid_: Senha da sala, chave pública, código de acesso, token de convite
 
 **Participante**:
 Uma das duas pessoas presentes em uma **Sala**, sem obrigação de cadastro e opcionalmente identificada por um nome de exibição temporário.
 _Avoid_: Usuário, conta, membro, cliente
 
 **Anfitrião**:
-O **Participante** que cria a **Sala** e compartilha o **Código da Sala** (ou o endereço `.onion` no **Modo Tor**) com o **Convidado**.
+O **Participante** que cria a **Sala** e compartilha o convite contendo o **Código da Sala** e o **Segredo do Convite** (ou o endereço `.onion` correspondente no **Modo Tor**) com o **Convidado**.
 _Avoid_: Criador, dono, admin, host
 
 **Convidado**:
-O segundo **Participante** que ingressa em uma **Sala** existente a partir do **Código da Sala** ou link compartilhado pelo **Anfitrião**.
+O segundo **Participante** que ingressa em uma **Sala** existente comprovando posse do **Segredo do Convite** compartilhado pelo **Anfitrião**.
 _Avoid_: Entrante, receptor, peer
 
 **Modo Normal**:
@@ -36,8 +40,12 @@ _Avoid_: Modo anônimo, modo onion, modo escuro
 Mensagem trocada dentro de uma **Sala**, cifrada de ponta a ponta entre os **Participantes** e descartada definitivamente quando a **Sala** expira ou é encerrada.
 _Avoid_: Mensagem, histórico, post, log
 
+**Código SAS**:
+Código curto de verificação exibido aos dois **Participantes** após a negociação criptográfica inicial da **Sala**, cuja confirmação explícita por ambos em um canal independente autentica a sessão antes de liberar **Mensagens Efêmeras** e **Chamada de Vídeo**.
+_Avoid_: PIN, senha, código 2FA, impressão digital
+
 **Chamada de Vídeo**:
-Sessão opcional de áudio e vídeo em tempo real dentro de uma **Sala** no **Modo Normal**, iniciada apenas após permissão e pré-visualização local do **Participante**.
+Sessão opcional de áudio, vídeo e compartilhamento de tela em tempo real dentro de uma **Sala** no **Modo Normal**, cifrada de ponta a ponta na aplicação e iniciada apenas após confirmação do **Código SAS** e pré-visualização local do **Participante**.
 _Avoid_: Reunião, videoconferência, call, live
 
 **Contador de Inatividade**:

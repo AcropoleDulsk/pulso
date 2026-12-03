@@ -252,10 +252,12 @@ describe('PULSO pt-br GLOSSARY.md compliance', () => {
     }
   });
 
-  it('does not use GLOSSARY.md avoided synonyms in pt-br guides, README.pt-BR.md, or docs/tor-mode.md prose', () => {
+  it('does not use GLOSSARY.md avoided synonyms in pt-br guides, README.pt-BR.md, docs/tor-mode.md, docs/SECURITY.md, or docs/THREAT_MODEL.md prose', () => {
     const ptBrFiles = [
       ...EXPECTED_GUIDE_FILES.map((file) => path.join(GUIDES_DIR, 'pt-br', file)),
       path.join(DOCS_DIR, 'tor-mode.md'),
+      path.join(DOCS_DIR, 'SECURITY.md'),
+      path.join(DOCS_DIR, 'THREAT_MODEL.md'),
       path.join(ROOT_DIR, 'README.pt-BR.md'),
     ];
 
@@ -379,5 +381,51 @@ describe('Technical coverage across all 4 locales and tor-mode.md', () => {
     expect(torMode).toContain('lyrebird');
     expect(torMode).toContain('./guides/');
     expect(torMode).not.toContain('./tor_data');
+  });
+
+  it('provides docs/SECURITY.md (13 topics) and docs/THREAT_MODEL.md, and research disclaimers in all 4 root READMEs', () => {
+    const securityDoc = readFileSync(path.join(DOCS_DIR, 'SECURITY.md'), 'utf8');
+    for (const marker of [
+      'P256-MLKEM1024',
+      'ML-KEM-1024',
+      'SHA-384',
+      'RTCRtpScriptTransform',
+      'Código SAS',
+      'anti-replay',
+      'mediaSalt',
+      'WS_PROTOCOL_VERSION',
+      'a=fingerprint:sha-256',
+      'TURN',
+      'garbage collector',
+      'THREAT_MODEL.md',
+      'Aprovada nos testes automatizados, pendente de auditoria externa',
+    ]) {
+      expect(securityDoc, `docs/SECURITY.md missing ${marker}`).toContain(marker);
+    }
+
+    const threatModelDoc = readFileSync(path.join(DOCS_DIR, 'THREAT_MODEL.md'), 'utf8');
+    for (const marker of [
+      'SEC-001',
+      'SEC-026',
+      'Operador',
+      'RTCRtpScriptTransform',
+      'verification-offline-bridges.md',
+      'tor-mode.md',
+    ]) {
+      expect(threatModelDoc, `docs/THREAT_MODEL.md missing ${marker}`).toContain(marker);
+    }
+
+    const readmeMarkers: Record<(typeof ROOT_README_FILES)[number], RegExp> = {
+      'README.md': /Bachelor of Computer Science.*no responsibility/is,
+      'README.pt-BR.md': /Ciência da Computação.*não se responsabilizam/is,
+      'README.es.md': /Ciencias de la Computación.*no se responsabilizan/is,
+      'README.zh-CN.md': /计算机科学学士.*不承担任何责任/is,
+    };
+    for (const fileName of ROOT_README_FILES) {
+      const content = readFileSync(path.join(ROOT_DIR, fileName), 'utf8');
+      expect(content).toContain('./docs/SECURITY.md');
+      expect(content).toContain('./docs/THREAT_MODEL.md');
+      expect(content).toMatch(readmeMarkers[fileName]);
+    }
   });
 });
