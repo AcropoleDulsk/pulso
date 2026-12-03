@@ -169,7 +169,16 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
   const e2eeRef = useRef<E2eeSession | null>(null);
   const sessionGenRef = useRef(0);
+  const mountedRef = useRef(false);
+  const effectEpochRef = useRef(0);
   const secretKeyBytesRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const pendingAutoJoinRef = useRef<{
+    sourceUrl?: string;
+    roomCode: string;
+    secretKeyBytes: Uint8Array<ArrayBuffer>;
+    mode: RoomMode;
+    onionAddress: string | null;
+  } | null>(null);
   const roomCodeRef = useRef<string | null>(null);
   const roomSessionIdRef = useRef<string | null>(null);
   const localParticipantRef = useRef<Participant | null>(null);
@@ -236,6 +245,13 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     }
   }, []);
 
+  const clearPendingAutoJoin = useCallback(() => {
+    if (pendingAutoJoinRef.current) {
+      pendingAutoJoinRef.current.secretKeyBytes.fill(0);
+      pendingAutoJoinRef.current = null;
+    }
+  }, []);
+
   const clearTypingTimers = useCallback(() => {
     if (localTypingTimerRef.current) {
       clearTimeout(localTypingTimerRef.current);
@@ -276,6 +292,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       clearTypingTimers();
       resetCryptoState();
       clearSecretKeyBytes();
+      clearPendingAutoJoin();
       roomCodeRef.current = null;
       roomSessionIdRef.current = null;
       localParticipantRef.current = null;
@@ -303,7 +320,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       setErrorCode(nextError);
       setExpiryReason(nextExpiryReason);
     },
-    [clearSecretKeyBytes, clearTypingTimers, resetCryptoState],
+    [clearPendingAutoJoin, clearSecretKeyBytes, clearTypingTimers, resetCryptoState],
   );
 
   const triggerMitmBlocked = useCallback(() => {
@@ -334,6 +351,9 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
   );
 
   useEffect(() => {
+    mountedRef.current = true;
+    effectEpochRef.current += 1;
+
     const enqueueCrypto = (fn: () => Promise<void>) => {
       cryptoChainRef.current = cryptoChainRef.current.then(fn).catch(() => {});
     };
@@ -1083,6 +1103,8 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     });
 
     return () => {
+      mountedRef.current = false;
+      effectEpochRef.current += 1;
       unsubscribe();
       clearTypingTimers();
       resetCryptoState();
@@ -1093,9 +1115,15 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       peerParticipantIdRef.current = null;
       participantsRef.current.clear();
       void transport.leaveRoom();
+      queueMicrotask(() => {
+        if (!mountedRef.current) {
+          clearPendingAutoJoin();
+        }
+      });
     };
   }, [
     buildHostInviteUrl,
+    clearPendingAutoJoin,
     clearSecretKeyBytes,
     clearTypingTimers,
     resetCryptoState,
@@ -1107,6 +1135,8 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
   const createRoom = useCallback(
     async (displayName?: string, mode: RoomMode = 'normal', createOptions?: CreateRoomOptions) => {
+      const opEpoch = effectEpochRef.current;
+      clearPendingAutoJoin();
       clearBrowserRoomUrl();
       const effectiveMode = createOptions?.mode ?? mode;
       const fallbackName = options.defaultDisplayName ?? DEFAULT_DISPLAY_NAME;
@@ -1140,6 +1170,9 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       setStatus('connecting');
 
       const joinAuthKey = await deriveJoinAuthKey(secretBytes, code);
+      if (!mountedRef.current || effectEpochRef.current !== opEpoch) {
+        return;
+      }
 
       await transport.createRoom({
         roomCode: code,
@@ -1151,6 +1184,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       });
     },
     [
+      clearPendingAutoJoin,
       clearSecretKeyBytes,
       options.defaultDisplayName,
       options.inactivityDurationMs,
@@ -1162,9 +1196,11 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
   const joinRoom = useCallback(
     async (rawInput: string, displayName?: string, secretKeyOverride?: string) => {
+      const opEpoch = effectEpochRef.current;
       clearBrowserRoomUrl();
       const parsed = parseInviteInput(rawInput);
       if (!parsed) {
+        clearPendingAutoJoin();
         clearSecretKeyBytes();
         setErrorCode('invalid_code');
         setStatus('error');
@@ -1175,6 +1211,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       if (candidateSecret !== undefined) {
         const decoded = decodeBase64UrlStrict(candidateSecret, INVITE_SECRET_BYTES);
         if (!decoded) {
+          clearPendingAutoJoin();
           clearSecretKeyBytes();
           setErrorCode('invalid_invite');
           setStatus('error');
@@ -1189,6 +1226,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           setOnionAddress(parsed.onionAddress ?? null);
         }
       } else if (!secretKeyBytesRef.current) {
+        clearPendingAutoJoin();
         clearSecretKeyBytes();
         setErrorCode('invalid_invite');
         setStatus('error');
@@ -1202,6 +1240,10 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       setStatus('connecting');
 
       const joinAuthKey = await deriveJoinAuthKey(secretKeyBytesRef.current, parsed.roomCode);
+      if (!mountedRef.current || effectEpochRef.current !== opEpoch) {
+        return;
+      }
+      clearPendingAutoJoin();
 
       await transport.joinRoom({
         roomCode: parsed.roomCode,
@@ -1209,7 +1251,13 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
         joinAuthKey,
       });
     },
-    [clearSecretKeyBytes, options.defaultDisplayName, setE2eeStateSynced, transport],
+    [
+      clearPendingAutoJoin,
+      clearSecretKeyBytes,
+      options.defaultDisplayName,
+      setE2eeStateSynced,
+      transport,
+    ],
   );
 
   const joinRoomRef = useRef(joinRoom);
@@ -1219,38 +1267,55 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     if (autoJoinAttemptedRef.current) return;
     autoJoinAttemptedRef.current = true;
 
-    const urlToParse =
-      options.initialUrl ??
-      (typeof window !== 'undefined' ? window.location.href : undefined);
+    let pending = pendingAutoJoinRef.current;
+    if (pending && pending.sourceUrl !== options.initialUrl) {
+      clearPendingAutoJoin();
+      pending = null;
+    }
 
-    if (!urlToParse) return;
-    const parsed = parseInviteUrl(urlToParse);
-    if (!parsed) return;
+    if (!pending) {
+      const urlToParse =
+        options.initialUrl ??
+        (typeof window !== 'undefined' ? window.location.href : undefined);
 
-    clearBrowserRoomUrl();
+      if (!urlToParse) return;
+      const parsed = parseInviteUrl(urlToParse);
+      if (!parsed) return;
 
-    const decodedSecret = parsed.secretKey
-      ? decodeBase64UrlStrict(parsed.secretKey, INVITE_SECRET_BYTES)
-      : null;
-    if (!decodedSecret) {
-      clearSecretKeyBytes();
-      setErrorCode('invalid_invite');
-      setStatus('error');
-      return;
+      clearBrowserRoomUrl();
+
+      const decodedSecret = parsed.secretKey
+        ? decodeBase64UrlStrict(parsed.secretKey, INVITE_SECRET_BYTES)
+        : null;
+      if (!decodedSecret) {
+        clearSecretKeyBytes();
+        setErrorCode('invalid_invite');
+        setStatus('error');
+        return;
+      }
+
+      pending = {
+        sourceUrl: options.initialUrl,
+        roomCode: parsed.roomCode,
+        secretKeyBytes: decodedSecret,
+        mode: parsed.mode,
+        onionAddress: parsed.onionAddress ?? null,
+      };
+      pendingAutoJoinRef.current = pending;
     }
 
     clearSecretKeyBytes();
-    secretKeyBytesRef.current = decodedSecret;
-    initialInviteModeRef.current = parsed.mode;
-    initialOnionRef.current = parsed.onionAddress ?? null;
-    setRoomMode(parsed.mode);
-    setOnionAddress(parsed.onionAddress ?? null);
-    void joinRoomRef.current(parsed.roomCode);
+    secretKeyBytesRef.current = new Uint8Array(pending.secretKeyBytes);
+    initialInviteModeRef.current = pending.mode;
+    initialOnionRef.current = pending.onionAddress;
+    setRoomMode(pending.mode);
+    setOnionAddress(pending.onionAddress);
+    void joinRoomRef.current(pending.roomCode);
 
     return () => {
       autoJoinAttemptedRef.current = false;
     };
-  }, [clearSecretKeyBytes, options.initialUrl]);
+  }, [clearPendingAutoJoin, clearSecretKeyBytes, options.initialUrl]);
 
   useEffect(() => {
     if (!roomCode) return;

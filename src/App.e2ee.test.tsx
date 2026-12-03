@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { act, render, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -309,5 +310,82 @@ describe('PULSO App E2EE and SAS Hard Gate integration', () => {
 
     await user.click(host.getByRole('button', { name: /voltar ao início/i }));
     expect(host.getByRole('heading', { name: /entre ou crie uma sala/i })).toBeInTheDocument();
+  });
+
+  it('auto-joins via Share invite URL under React StrictMode (window.location and initialUrl) without false mitm_blocked', async () => {
+    const user = userEvent.setup();
+    const hub = new InMemoryTransportHub();
+
+    const hostView = render(
+      <StrictMode>
+        <App transport={hub.createTransport()} initialLocale="pt-br" />
+      </StrictMode>,
+    );
+    const host = within(hostView.container);
+
+    await user.click(host.getByRole('button', { name: /criar nova sala/i }));
+    await waitFor(() => {
+      expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
+    });
+
+    const copiedInviteUrl = await copyHostInviteUrl(user, host);
+    const parsed = new URL(copiedInviteUrl);
+    window.history.replaceState(null, '', `${parsed.pathname}${parsed.search}${parsed.hash}`);
+
+    // Guest navigates to the Share link in a real browser (<StrictMode> in main.tsx)
+    const guestView = render(
+      <StrictMode>
+        <App transport={hub.createTransport()} initialLocale="pt-br" />
+      </StrictMode>,
+    );
+    const guest = within(guestView.container);
+
+    await waitFor(() => {
+      expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
+      expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
+    });
+
+    expect(hostView.container.querySelector('[data-mitm-blocked="true"]')).toBeNull();
+    expect(guestView.container.querySelector('[data-mitm-blocked="true"]')).toBeNull();
+    expect(window.location.search).toBe('');
+    expect(window.location.hash).toBe('');
+
+    await confirmMutualSas(user, host, guest);
+
+    await user.type(guest.getByLabelText(/^mensagem efêmera$/i), 'Olá via Share link!{enter}');
+    await waitFor(() => {
+      expect(host.getByText('Olá via Share link!')).toBeInTheDocument();
+    });
+
+    guestView.unmount();
+    hostView.unmount();
+
+    // Also verify initialUrl prop under StrictMode does not fire duplicate joinRoom or trigger mitm_blocked
+    const hub2 = new InMemoryTransportHub();
+    const host2View = render(
+      <StrictMode>
+        <App transport={hub2.createTransport()} initialLocale="pt-br" />
+      </StrictMode>,
+    );
+    const host2 = within(host2View.container);
+    await user.click(host2.getByRole('button', { name: /criar nova sala/i }));
+    await waitFor(() => {
+      expect(host2.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
+    });
+    const invite2 = await copyHostInviteUrl(user, host2);
+
+    const guest2View = render(
+      <StrictMode>
+        <App transport={hub2.createTransport()} initialUrl={invite2} initialLocale="pt-br" />
+      </StrictMode>,
+    );
+    const guest2 = within(guest2View.container);
+
+    await waitFor(() => {
+      expect(host2.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
+      expect(guest2.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
+    });
+    expect(guest2View.container.querySelector('[data-mitm-blocked="true"]')).toBeNull();
+    await confirmMutualSas(user, host2, guest2);
   });
 });

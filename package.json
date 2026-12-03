@@ -14,6 +14,7 @@
     "package:desktop": "node scripts/package-desktop.mjs",
     "start": "node dist/server/index.js",
     "start:tor": "tsx server/torLauncher.ts",
+    "start:tunnel": "tsx server/sidecar.ts --mode local --tunnel --port 3001",
     "preview": "vite preview",
     "test": "vitest run",
     "test:snowflake": "PULSO_LIVE_TOR_TEST=1 vitest run server/tor/snowflake.live.test.ts",
