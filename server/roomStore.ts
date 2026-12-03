@@ -815,21 +815,10 @@ export class RoomStore {
         break;
 
       case 'encrypted_message': {
-        // Reconstruct envelope explicitly so relay never forwards plaintext senderName or spoofed identity
-        const wireEnvelope: WireEncryptedEnvelope = {
-          version: msg.envelope.version,
-          roomCode: room.roomCode,
-          senderId: membership.participantId,
-          senderRole: membership.role,
-          seq: msg.envelope.seq,
-          iv: msg.envelope.iv,
-          ciphertext: msg.envelope.ciphertext,
-          sentAt: msg.envelope.sentAt,
-        };
         peer?.session?.send({
           type: 'encrypted_message',
           version: WS_PROTOCOL_VERSION,
-          envelope: wireEnvelope,
+          envelope: this.buildAuthoritativeEnvelope(room, membership, msg.envelope),
         });
         this.refreshRoomActivity(room);
         break;
@@ -852,10 +841,7 @@ export class RoomStore {
         peer?.session?.send({
           type: 'call_signal',
           version: WS_PROTOCOL_VERSION,
-          signal: {
-            ...msg.signal,
-            fromId: membership.participantId,
-          },
+          envelope: this.buildAuthoritativeEnvelope(room, membership, msg.envelope),
         });
         this.refreshRoomActivity(room);
         break;
@@ -870,6 +856,24 @@ export class RoomStore {
         break;
       }
     }
+  }
+
+  // Reconstruct envelope explicitly so relay never forwards plaintext senderName or spoofed identity
+  private buildAuthoritativeEnvelope(
+    room: RoomRecord,
+    membership: Membership,
+    envelope: WireEncryptedEnvelope,
+  ): WireEncryptedEnvelope {
+    return {
+      version: envelope.version,
+      roomCode: room.roomCode,
+      senderId: membership.participantId,
+      senderRole: membership.role,
+      seq: envelope.seq,
+      iv: envelope.iv,
+      ciphertext: envelope.ciphertext,
+      sentAt: envelope.sentAt,
+    };
   }
 
   private resolveExpiryReason(room: RoomRecord): RoomExpiryReason {

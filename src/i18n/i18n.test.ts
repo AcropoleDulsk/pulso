@@ -52,6 +52,7 @@ describe('i18n core utilities', () => {
       expect(dict.errors.mediaConnectionFailedNoTurn.length).toBeGreaterThan(0);
       expect(dict.errors.mediaConnectionFailedNoTurn).toMatch(/NAT/i);
       expect(dict.errors.mediaConnectionFailedNoTurn).toMatch(/TURN/i);
+      expect(dict.errors.mediaDtlsFingerprintMismatch.length).toBeGreaterThan(0);
       expect(dict.tunnel.badge('Cloudflare')).toContain('Cloudflare');
       expect(dict.tunnel.transparencyNotice('Cloudflare')).toContain('Cloudflare');
       expect(dict.messages.typingIndicator('Ana').length).toBeGreaterThan(0);

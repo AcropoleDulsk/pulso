@@ -10,6 +10,22 @@ import {
   type MediaStateSnapshot,
   type StartCallOptions,
 } from './MediaPort';
+import {
+  collectDtlsTransports,
+  extractSha256Fingerprints,
+  validateRemoteSdpAndFingerprints,
+  verifyPeerConnectionDtlsFingerprints,
+  type PeerConnectionDtlsLike,
+} from './sdpDtlsPolicy';
+
+function createCallId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 function mapGetUserMediaError(error: unknown): MediaErrorCode {
   if (error && typeof error === 'object' && 'name' in error) {
@@ -41,7 +57,15 @@ export class BrowserMediaPort implements MediaPort {
   private iceServers: RTCIceServer[] = [];
   private cameraStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
-  private pendingOffer: RTCSessionDescriptionInit | null = null;
+  private activeCallId: string | null = null;
+  private localDtlsFingerprints = new Set<string>();
+  private expectedRemoteDtlsFingerprints = new Set<string>();
+  private observedDtlsTransports = new WeakSet<object>();
+  private pendingOffer: {
+    description: RTCSessionDescriptionInit;
+    fingerprints: string[];
+    callId?: string;
+  } | null = null;
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
   private audioContext: AudioContext | null = null;
   private audioTimer: ReturnType<typeof setInterval> | null = null;
@@ -314,12 +338,14 @@ export class BrowserMediaPort implements MediaPort {
         void this.signalSender({
           type: 'ice',
           fromId: this.localParticipantId,
+          ...(this.activeCallId ? { callId: this.activeCallId } : {}),
           payload: event.candidate.toJSON(),
         });
       }
     };
 
     pc.ontrack = (event) => {
+      this.attachDtlsTransportListeners(pc);
       const [remoteStream] = event.streams;
       if (remoteStream) {
         this.updateSnapshot({ remoteStream, remoteInCall: true });
@@ -327,19 +353,184 @@ export class BrowserMediaPort implements MediaPort {
     };
 
     pc.oniceconnectionstatechange = () => {
-      if (pc.iceConnectionState === 'failed') {
-        this.updateSnapshot({ error: 'connection_failed' });
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        this.attachDtlsTransportListeners(pc);
+        if (pc.connectionState === 'connected') {
+          void this.verifyActiveDtls(pc);
+        }
+      } else if (pc.iceConnectionState === 'failed') {
+        this.updateSnapshot({ error: 'connection_failed', dtlsVerified: false });
       }
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'failed') {
-        this.updateSnapshot({ error: 'connection_failed' });
+      if (pc.connectionState === 'connected') {
+        this.attachDtlsTransportListeners(pc);
+        void this.verifyActiveDtls(pc);
+      } else if (pc.connectionState === 'failed') {
+        this.updateSnapshot({ error: 'connection_failed', dtlsVerified: false });
       }
     };
 
     this.peerConnection = pc;
     return pc;
+  }
+
+  private attachDtlsTransportListeners(pc: RTCPeerConnection): void {
+    const dtlsPc = pc as unknown as PeerConnectionDtlsLike;
+    for (const transport of collectDtlsTransports(dtlsPc)) {
+      if (this.observedDtlsTransports.has(transport)) continue;
+      this.observedDtlsTransports.add(transport);
+
+      const handleStateChange = () => {
+        if (this.peerConnection !== pc) return;
+        if (transport.state === 'connected') {
+          void this.verifyActiveDtls(pc);
+        }
+      };
+
+      if (typeof transport.addEventListener === 'function') {
+        transport.addEventListener('statechange', handleStateChange);
+      } else {
+        const previous = transport.onstatechange;
+        transport.onstatechange = () => {
+          previous?.();
+          handleStateChange();
+        };
+      }
+
+      if (transport.state === 'connected') {
+        void this.verifyActiveDtls(pc);
+      }
+    }
+  }
+
+  private async verifyActiveDtls(pc: RTCPeerConnection): Promise<boolean> {
+    if (this.peerConnection !== pc) return false;
+    const dtlsPc = pc as unknown as PeerConnectionDtlsLike;
+    const result = await verifyPeerConnectionDtlsFingerprints(
+      dtlsPc,
+      this.expectedRemoteDtlsFingerprints,
+      this.localDtlsFingerprints,
+    );
+    if (this.peerConnection !== pc) return false;
+
+    if (!result.ok) {
+      await this.abortCallForDtlsMismatch(pc);
+      return false;
+    }
+
+    if (result.verifiedCount > 0 && !this.snapshot.dtlsVerified) {
+      this.updateSnapshot({ dtlsVerified: true });
+    }
+    return true;
+  }
+
+  private async teardownCall(options: {
+    pc: RTCPeerConnection | null;
+    error?: MediaErrorCode;
+    resetRemoteFlags?: boolean;
+    swallowHangupErrors?: boolean;
+  }): Promise<void> {
+    const wasActive = this.snapshot.phase === 'active';
+    const participantId = this.localParticipantId;
+    const callId = this.activeCallId;
+    const targetPc = options.pc ?? this.peerConnection;
+
+    if (targetPc) {
+      try {
+        targetPc.close();
+      } catch {
+        // Ignore close errors
+      }
+    }
+
+    this.peerConnection = null;
+    this.localParticipantId = null;
+    this.activeCallId = null;
+    this.pendingOffer = null;
+    this.pendingIceCandidates = [];
+    this.localDtlsFingerprints.clear();
+    this.expectedRemoteDtlsFingerprints.clear();
+    this.stopAudioMeter();
+
+    stopStreamTracks(this.screenStream);
+    this.screenStream = null;
+    stopStreamTracks(this.cameraStream);
+    this.cameraStream = null;
+
+    this.updateSnapshot({
+      phase: 'idle',
+      localStream: null,
+      remoteStream: null,
+      screenSharing: false,
+      audioLevel: 0,
+      micEnabled: true,
+      cameraEnabled: true,
+      dtlsVerified: false,
+      ...(options.resetRemoteFlags
+        ? {
+            remoteInCall: false,
+            remoteMicMuted: false,
+            remoteCameraOff: false,
+            remoteScreenSharing: false,
+          }
+        : {}),
+      ...(options.error !== undefined ? { error: options.error } : {}),
+    });
+
+    if (wasActive && this.signalSender && participantId) {
+      const hangupPromise = this.signalSender({
+        type: 'hangup',
+        fromId: participantId,
+        ...(callId ? { callId } : {}),
+      });
+      if (options.swallowHangupErrors) {
+        await hangupPromise.catch(() => {});
+      } else {
+        await hangupPromise;
+      }
+    }
+  }
+
+  private async abortCallForDtlsMismatch(pc: RTCPeerConnection | null): Promise<void> {
+    await this.teardownCall({
+      pc,
+      error: 'dtls_fingerprint_mismatch',
+      resetRemoteFlags: true,
+      swallowHangupErrors: true,
+    });
+  }
+
+  private async createAndSendLocalDescription(
+    pc: RTCPeerConnection,
+    kind: 'offer' | 'answer',
+    participantId: string,
+    callId: string,
+  ): Promise<boolean> {
+    const description = kind === 'offer' ? await pc.createOffer() : await pc.createAnswer();
+    await pc.setLocalDescription(description);
+
+    const effectiveSdp = pc.localDescription?.sdp ?? description.sdp ?? '';
+    const extracted = extractSha256Fingerprints(effectiveSdp);
+    if (!extracted.ok) {
+      await this.abortCallForDtlsMismatch(pc);
+      return false;
+    }
+
+    this.localDtlsFingerprints = new Set(extracted.fingerprints);
+    this.attachDtlsTransportListeners(pc);
+
+    if (this.signalSender) {
+      await this.signalSender({
+        type: kind,
+        fromId: participantId,
+        callId,
+        dtlsFingerprints: extracted.fingerprints,
+        payload: { type: kind, sdp: effectiveSdp },
+      });
+    }
+    return true;
   }
 
   private async applyRemoteDescription(
@@ -370,6 +561,7 @@ export class BrowserMediaPort implements MediaPort {
     await this.signalSender({
       type: 'media_state',
       fromId: this.localParticipantId,
+      ...(this.activeCallId ? { callId: this.activeCallId } : {}),
       payload,
     });
   }
@@ -410,26 +602,26 @@ export class BrowserMediaPort implements MediaPort {
         if (this.pendingOffer) {
           const offerToApply = this.pendingOffer;
           this.pendingOffer = null;
-          await this.applyRemoteDescription(pc, offerToApply);
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          if (this.signalSender) {
-            await this.signalSender({
-              type: 'answer',
-              fromId: options.localParticipantId,
-              payload: answer,
-            });
-          }
+          this.activeCallId = offerToApply.callId ?? createCallId();
+          this.expectedRemoteDtlsFingerprints = new Set(offerToApply.fingerprints);
+          await this.applyRemoteDescription(pc, offerToApply.description);
+          const sent = await this.createAndSendLocalDescription(
+            pc,
+            'answer',
+            options.localParticipantId,
+            this.activeCallId,
+          );
+          if (!sent) return false;
         } else {
-          const offer = await pc.createOffer();
-          await pc.setLocalDescription(offer);
-          if (this.signalSender) {
-            await this.signalSender({
-              type: 'offer',
-              fromId: options.localParticipantId,
-              payload: offer,
-            });
-          }
+          this.activeCallId = createCallId();
+          this.expectedRemoteDtlsFingerprints.clear();
+          const sent = await this.createAndSendLocalDescription(
+            pc,
+            'offer',
+            options.localParticipantId,
+            this.activeCallId,
+          );
+          if (!sent) return false;
         }
       }
 
@@ -439,51 +631,20 @@ export class BrowserMediaPort implements MediaPort {
         micEnabled,
         cameraEnabled,
         screenSharing: false,
+        dtlsVerified: false,
         error: null,
       });
 
       await this.sendMediaStateSignal();
       return true;
     } catch {
-      this.updateSnapshot({ phase: 'idle', error: 'connection_failed' });
+      this.updateSnapshot({ phase: 'idle', dtlsVerified: false, error: 'connection_failed' });
       return false;
     }
   }
 
   async endCall(): Promise<void> {
-    const wasActive = this.snapshot.phase === 'active';
-    const participantId = this.localParticipantId;
-    this.localParticipantId = null;
-    this.pendingOffer = null;
-    this.pendingIceCandidates = [];
-    this.stopAudioMeter();
-
-    if (this.peerConnection) {
-      this.peerConnection.close();
-      this.peerConnection = null;
-    }
-
-    stopStreamTracks(this.screenStream);
-    this.screenStream = null;
-    stopStreamTracks(this.cameraStream);
-    this.cameraStream = null;
-
-    this.updateSnapshot({
-      phase: 'idle',
-      localStream: null,
-      remoteStream: null,
-      screenSharing: false,
-      audioLevel: 0,
-      micEnabled: true,
-      cameraEnabled: true,
-    });
-
-    if (wasActive && this.signalSender && participantId) {
-      await this.signalSender({
-        type: 'hangup',
-        fromId: participantId,
-      });
-    }
+    await this.teardownCall({ pc: this.peerConnection });
   }
 
   async setMicEnabled(enabled: boolean): Promise<void> {
@@ -593,8 +754,11 @@ export class BrowserMediaPort implements MediaPort {
       if (signal.type === 'hangup') {
         this.pendingOffer = null;
         this.pendingIceCandidates = [];
+        this.expectedRemoteDtlsFingerprints.clear();
+        this.updateSnapshot({ ...remoteStateResult.patch, dtlsVerified: false });
+      } else {
+        this.updateSnapshot(remoteStateResult.patch);
       }
-      this.updateSnapshot(remoteStateResult.patch);
       for (const event of remoteStateResult.events) {
         this.emit(event);
       }
@@ -603,25 +767,47 @@ export class BrowserMediaPort implements MediaPort {
 
     if (signal.type === 'offer' && signal.payload) {
       const offer = signal.payload as RTCSessionDescriptionInit;
-      if (this.snapshot.phase !== 'active') {
-        this.pendingOffer = offer;
+      const validation = validateRemoteSdpAndFingerprints(
+        offer,
+        'offer',
+        signal.dtlsFingerprints,
+      );
+      if (!validation.ok) {
+        if (this.snapshot.phase === 'active' || this.peerConnection) {
+          await this.abortCallForDtlsMismatch(this.peerConnection);
+        } else {
+          this.pendingOffer = null;
+          this.pendingIceCandidates = [];
+          this.expectedRemoteDtlsFingerprints.clear();
+          this.updateSnapshot({ dtlsVerified: false, error: 'dtls_fingerprint_mismatch' });
+        }
         return;
       }
+
+      if (this.snapshot.phase !== 'active') {
+        this.pendingOffer = {
+          description: offer,
+          fingerprints: validation.fingerprints,
+          callId: signal.callId,
+        };
+        return;
+      }
+
       const pc = this.ensurePeerConnection();
-      if (!pc) return;
+      if (!pc || !this.localParticipantId) return;
       try {
+        this.activeCallId = signal.callId ?? this.activeCallId ?? createCallId();
+        this.expectedRemoteDtlsFingerprints = new Set(validation.fingerprints);
+        this.updateSnapshot({ dtlsVerified: false });
         await this.applyRemoteDescription(pc, offer);
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        if (this.signalSender && this.localParticipantId) {
-          await this.signalSender({
-            type: 'answer',
-            fromId: this.localParticipantId,
-            payload: answer,
-          });
-        }
+        await this.createAndSendLocalDescription(
+          pc,
+          'answer',
+          this.localParticipantId,
+          this.activeCallId,
+        );
       } catch {
-        this.updateSnapshot({ error: 'connection_failed' });
+        this.updateSnapshot({ error: 'connection_failed', dtlsVerified: false });
       }
       return;
     }
@@ -629,15 +815,43 @@ export class BrowserMediaPort implements MediaPort {
     if (signal.type === 'answer' && signal.payload) {
       const pc = this.peerConnection;
       if (!pc) return;
+      if (signal.callId && this.activeCallId && signal.callId !== this.activeCallId) {
+        return;
+      }
+
+      const answer = signal.payload as RTCSessionDescriptionInit;
+      const validation = validateRemoteSdpAndFingerprints(
+        answer,
+        'answer',
+        signal.dtlsFingerprints,
+      );
+      if (!validation.ok) {
+        await this.abortCallForDtlsMismatch(pc);
+        return;
+      }
+
       try {
-        await this.applyRemoteDescription(pc, signal.payload as RTCSessionDescriptionInit);
+        this.expectedRemoteDtlsFingerprints = new Set(validation.fingerprints);
+        await this.applyRemoteDescription(pc, answer);
+        this.attachDtlsTransportListeners(pc);
+        if (pc.connectionState === 'connected') {
+          await this.verifyActiveDtls(pc);
+        }
       } catch {
-        this.updateSnapshot({ error: 'connection_failed' });
+        this.updateSnapshot({ error: 'connection_failed', dtlsVerified: false });
       }
       return;
     }
 
-    if (signal.type === 'ice' && signal.payload) {
+    if (
+      signal.type === 'ice' &&
+      signal.payload &&
+      typeof signal.payload === 'object' &&
+      !Array.isArray(signal.payload)
+    ) {
+      if (signal.callId && this.activeCallId && signal.callId !== this.activeCallId) {
+        return;
+      }
       const candidate = signal.payload as RTCIceCandidateInit;
       const pc = this.peerConnection;
       if (!pc || !pc.remoteDescription) {

@@ -39,6 +39,7 @@ export class FakeMediaPort implements MediaPort {
   private readonly listeners = new Set<(event: MediaPortEvent) => void>();
   private signalSender: ((signal: CallSignal) => Promise<void>) | null = null;
   private localParticipantId: string | null = null;
+  private activeCallId: string | null = null;
   private iceServers: RTCIceServer[] = [];
 
   private permissionDenied: boolean;
@@ -104,6 +105,7 @@ export class FakeMediaPort implements MediaPort {
     await this.signalSender({
       type: 'media_state',
       fromId: this.localParticipantId,
+      ...(this.activeCallId ? { callId: this.activeCallId } : {}),
       payload,
     });
   }
@@ -192,6 +194,7 @@ export class FakeMediaPort implements MediaPort {
     }
 
     this.localParticipantId = options.localParticipantId;
+    this.activeCallId = `fake-call-${Date.now()}`;
 
     this.updateSnapshot({
       phase: 'active',
@@ -207,6 +210,7 @@ export class FakeMediaPort implements MediaPort {
       micEnabled: options.micEnabled ?? this.snapshot.micEnabled,
       cameraEnabled: options.cameraEnabled ?? this.snapshot.cameraEnabled,
       screenSharing: false,
+      dtlsVerified: false,
       error: null,
     });
 
@@ -217,7 +221,9 @@ export class FakeMediaPort implements MediaPort {
   async endCall(): Promise<void> {
     const wasActive = this.snapshot.phase === 'active';
     const participantId = this.localParticipantId;
+    const callId = this.activeCallId;
     this.localParticipantId = null;
+    this.activeCallId = null;
 
     this.updateSnapshot({
       phase: 'idle',
@@ -227,12 +233,14 @@ export class FakeMediaPort implements MediaPort {
       audioLevel: 0,
       micEnabled: true,
       cameraEnabled: true,
+      dtlsVerified: false,
     });
 
     if (wasActive && this.signalSender && participantId) {
       await this.signalSender({
         type: 'hangup',
         fromId: participantId,
+        ...(callId ? { callId } : {}),
       });
     }
   }
@@ -289,6 +297,7 @@ export class FakeMediaPort implements MediaPort {
 
   dispose(): void {
     this.localParticipantId = null;
+    this.activeCallId = null;
     this.signalSender = null;
     this.snapshot = createInitialMediaSnapshot();
     this.listeners.clear();

@@ -61,6 +61,7 @@ export const ptBr: TranslationDictionary = {
     mediaUnavailable: 'Não foi possível acessar câmera ou microfone neste dispositivo.',
     mediaConnectionFailed: 'Não foi possível estabelecer a chamada de vídeo. Você pode continuar trocando mensagens efêmeras.',
     mediaConnectionFailedNoTurn: 'A Chamada de Vídeo P2P foi bloqueada por NAT ou firewall (sem servidor TURN configurado nesta Instância). Suas Mensagens Efêmeras em texto continuam funcionando normalmente.',
+    mediaDtlsFingerprintMismatch: 'Falha na verificação do certificado DTLS da Chamada de Vídeo (possível adulteração). A chamada foi encerrada por segurança.',
     screenShareDenied: 'Compartilhamento de tela cancelado ou não autorizado.',
   },
   room: {

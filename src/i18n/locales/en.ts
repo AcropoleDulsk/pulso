@@ -61,6 +61,7 @@ export const en: TranslationDictionary = {
     mediaUnavailable: 'Camera or microphone is unavailable on this device.',
     mediaConnectionFailed: 'Could not establish the video call. You can continue exchanging ephemeral messages.',
     mediaConnectionFailedNoTurn: 'The P2P Video Call was blocked by NAT or firewall (no TURN server configured on this Instance). Your text Ephemeral Messages continue working normally.',
+    mediaDtlsFingerprintMismatch: 'Video Call DTLS certificate verification failed (possible tampering). The Video Call was terminated for your security.',
     screenShareDenied: 'Screen sharing was cancelled or not authorized.',
   },
   room: {

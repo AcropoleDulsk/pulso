@@ -16,6 +16,7 @@ import { buildInviteUrl, parseInviteInput, parseInviteUrl } from '../domain/invi
 import { normalizeOnionAddress } from '../domain/onionAddress';
 import { generateRoomCode } from '../domain/roomCode';
 import type {
+  CallSignal,
   ConnectionStatus,
   E2eeSuite,
   EphemeralMessage,
@@ -28,6 +29,10 @@ import type {
   RuntimeInfo,
   TransportEvent,
 } from '../domain/types';
+import {
+  parseDecryptedCallSignalPayload,
+  serializeCallSignalPayload,
+} from '../media/callSignalCodec';
 import { createDefaultTransport } from '../transport/createDefaultTransport';
 import type { RoomTransport } from '../transport/RoomTransport';
 import {
@@ -124,6 +129,8 @@ export interface RoomSessionState {
   createRoom: (displayName?: string, mode?: RoomMode, options?: CreateRoomOptions) => Promise<void>;
   joinRoom: (rawCode: string, displayName?: string, secretKey?: string) => Promise<void>;
   sendMessage: (text: string) => Promise<void>;
+  sendCallSignal: (signal: CallSignal) => Promise<void>;
+  subscribeCallSignals: (listener: (signal: CallSignal) => void) => () => void;
   confirmSas: () => Promise<void>;
   rejectSas: () => Promise<void>;
   setTyping: (isTyping: boolean) => void;
@@ -179,6 +186,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
   const pendingPeerKeyConfirmRef = useRef<PendingKeyConfirm | null>(null);
   const pendingPeerSasConfirmRef = useRef<PendingSasConfirm | null>(null);
   const cryptoChainRef = useRef<Promise<void>>(Promise.resolve());
+  const callSignalListenersRef = useRef<Set<(signal: CallSignal) => void>>(new Set());
   const e2eeStateRef = useRef<E2eeState>('waiting_peer');
   const sasRejectInFlightRef = useRef(false);
 
@@ -919,6 +927,48 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           });
           break;
         }
+        case 'call_signal': {
+          if (roomModeRef.current === 'tor' || e2eeStateRef.current !== 'verified') {
+            return;
+          }
+          const session = e2eeRef.current;
+          const gen = sessionGenRef.current;
+          if (!session) return;
+
+          enqueueCrypto(async () => {
+            if (
+              sessionGenRef.current !== gen ||
+              e2eeRef.current !== session ||
+              roomModeRef.current === 'tor' ||
+              e2eeStateRef.current !== 'verified' ||
+              !session.isApplicationReady()
+            ) {
+              return;
+            }
+            if (
+              !peerParticipantIdRef.current ||
+              event.envelope.senderId !== peerParticipantIdRef.current
+            ) {
+              return;
+            }
+
+            try {
+              const plaintext = await session.decryptSignal(event.envelope);
+              if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+              const parsedSignal = parseDecryptedCallSignalPayload(
+                plaintext,
+                event.envelope.senderId,
+              );
+              if (!parsedSignal) return;
+              for (const listener of callSignalListenersRef.current) {
+                listener(parsedSignal);
+              }
+            } catch {
+              // Drop call_signal envelopes that fail decryption, GCM auth, or anti-replay checks
+            }
+          });
+          break;
+        }
         case 'activity_reset': {
           if (!roomCodeRef.current) return;
           expiresAtRef.current = event.expiresAt;
@@ -1018,7 +1068,8 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
             Boolean(roomCodeRef.current && localParticipantRef.current) &&
             (event.code === 'rate_limited' ||
               event.code === 'payload_too_large' ||
-              event.code === 'server_at_capacity');
+              event.code === 'server_at_capacity' ||
+              event.code === 'tor_video_blocked');
           if (isNonFatalInRoom) {
             setErrorCode(event.code);
             break;
@@ -1253,19 +1304,50 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     [transport],
   );
 
-  const sendMessage = useCallback(
-    async (rawText: string) => {
-      const text = rawText.trim();
+  const handleCounterExhausted = useCallback(
+    async (session: E2eeSession, sender: Participant) => {
+      if (sender.role === 'host' && !session.isRekeyPending()) {
+        try {
+          const rekeyMsg = await session.initiateRekey();
+          await transport.sendRekeyExchange?.({
+            suite: rekeyMsg.suite,
+            epoch: rekeyMsg.epoch,
+            rekeyNonce: rekeyMsg.rekeyNonce,
+            publicKeyJwk: rekeyMsg.publicKeyJwk,
+            mlkemEncapsulationKey: rekeyMsg.mlkemEncapsulationKey,
+            authTag: rekeyMsg.authTag,
+          });
+          return;
+        } catch {
+          // Fall through to fail-closed
+        }
+      }
+      triggerMitmBlocked();
+    },
+    [transport, triggerMitmBlocked],
+  );
+
+  const runEncryptedAction = useCallback(
+    async (
+      blockInTorMode: boolean,
+      action: (ctx: {
+        session: E2eeSession;
+        gen: number;
+        roomCode: string;
+        sender: Participant;
+      }) => Promise<void>,
+    ) => {
+      if (blockInTorMode && (roomModeRef.current === 'tor' || e2eeStateRef.current !== 'verified')) {
+        return;
+      }
       const session = e2eeRef.current;
       const gen = sessionGenRef.current;
       const currentCode = roomCodeRef.current;
       const sender = localParticipantRef.current;
 
-      if (!text || !session || !currentCode || !sender || !session.isApplicationReady()) {
+      if (!session || !currentCode || !sender || !session.isApplicationReady()) {
         return;
       }
-
-      setTyping(false);
 
       const task = cryptoChainRef.current.then(async () => {
         if (
@@ -1275,47 +1357,18 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
         ) {
           return;
         }
+        if (
+          blockInTorMode &&
+          (roomModeRef.current === 'tor' || e2eeStateRef.current !== 'verified')
+        ) {
+          return;
+        }
 
         try {
-          const envelope = await session.encrypt(text, {
-            roomCode: currentCode,
-            senderId: sender.id,
-            senderRole: sender.role,
-          });
-
-          if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
-
-          const localMsg: EphemeralMessage = {
-            id: createMessageId(),
-            senderId: sender.id,
-            senderName: sender.displayName,
-            senderRole: sender.role,
-            text,
-            createdAt: envelope.sentAt,
-          };
-
-          setMessages((prev) => [...prev, localMsg]);
-          await transport.sendEncryptedMessage(envelope);
-          await transport.notifyActivity();
+          await action({ session, gen, roomCode: currentCode, sender });
         } catch (err) {
           if (err instanceof E2eeCounterExhaustedError) {
-            if (sender.role === 'host' && !session.isRekeyPending()) {
-              try {
-                const rekeyMsg = await session.initiateRekey();
-                await transport.sendRekeyExchange?.({
-                  suite: rekeyMsg.suite,
-                  epoch: rekeyMsg.epoch,
-                  rekeyNonce: rekeyMsg.rekeyNonce,
-                  publicKeyJwk: rekeyMsg.publicKeyJwk,
-                  mlkemEncapsulationKey: rekeyMsg.mlkemEncapsulationKey,
-                  authTag: rekeyMsg.authTag,
-                });
-                return;
-              } catch {
-                // Fall through to fail-closed
-              }
-            }
-            triggerMitmBlocked();
+            await handleCounterExhausted(session, sender);
           }
         }
       });
@@ -1323,7 +1376,71 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       cryptoChainRef.current = task.catch(() => {});
       await task;
     },
-    [setTyping, transport, triggerMitmBlocked],
+    [handleCounterExhausted],
+  );
+
+  const sendMessage = useCallback(
+    async (rawText: string) => {
+      const text = rawText.trim();
+      if (!text) return;
+
+      const session = e2eeRef.current;
+      if (!session || !roomCodeRef.current || !localParticipantRef.current || !session.isApplicationReady()) {
+        return;
+      }
+
+      setTyping(false);
+
+      await runEncryptedAction(false, async ({ session: activeSession, gen, roomCode: code, sender }) => {
+        const envelope = await activeSession.encrypt(text, {
+          roomCode: code,
+          senderId: sender.id,
+          senderRole: sender.role,
+        });
+        if (sessionGenRef.current !== gen || e2eeRef.current !== activeSession) return;
+
+        const localMsg: EphemeralMessage = {
+          id: createMessageId(),
+          senderId: sender.id,
+          senderName: sender.displayName,
+          senderRole: sender.role,
+          text,
+          createdAt: envelope.sentAt,
+        };
+
+        setMessages((prev) => [...prev, localMsg]);
+        await transport.sendEncryptedMessage(envelope);
+        await transport.notifyActivity();
+      });
+    },
+    [runEncryptedAction, setTyping, transport],
+  );
+
+  const sendCallSignal = useCallback(
+    async (signal: CallSignal) => {
+      await runEncryptedAction(true, async ({ session, gen, roomCode: code, sender }) => {
+        const plaintext = serializeCallSignalPayload(signal);
+        const envelope = await session.encryptSignal(plaintext, {
+          roomCode: code,
+          senderId: sender.id,
+          senderRole: sender.role,
+        });
+        if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+        await transport.sendCallSignal(envelope);
+        await transport.notifyActivity();
+      });
+    },
+    [runEncryptedAction, transport],
+  );
+
+  const subscribeCallSignals = useCallback(
+    (listener: (signal: CallSignal) => void): (() => void) => {
+      callSignalListenersRef.current.add(listener);
+      return () => {
+        callSignalListenersRef.current.delete(listener);
+      };
+    },
+    [],
   );
 
   const confirmSas = useCallback(async () => {
@@ -1486,6 +1603,8 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     createRoom,
     joinRoom,
     sendMessage,
+    sendCallSignal,
+    subscribeCallSignals,
     confirmSas,
     rejectSas,
     setTyping,

@@ -63,9 +63,13 @@ export type RoomErrorCode =
   | 'server_at_capacity'
   | 'transport_error';
 
+export type CallSignalType = 'offer' | 'answer' | 'ice' | 'media_state' | 'hangup';
+
 export interface CallSignal {
-  type: 'offer' | 'answer' | 'ice' | 'media_state' | 'hangup';
+  type: CallSignalType;
   fromId: string;
+  callId?: string;
+  dtlsFingerprints?: string[];
   payload?: unknown;
 }
 
@@ -244,7 +248,7 @@ export type ClientWsMessage =
   | {
       type: 'call_signal';
       version: typeof WS_PROTOCOL_VERSION;
-      signal: CallSignal;
+      envelope: WireEncryptedEnvelope;
     }
   | {
       type: 'notify_activity';
@@ -339,7 +343,7 @@ export type ServerWsMessage =
   | {
       type: 'call_signal';
       version: typeof WS_PROTOCOL_VERSION;
-      signal: CallSignal;
+      envelope: WireEncryptedEnvelope;
     }
   | {
       type: 'activity_reset';
@@ -395,7 +399,6 @@ const ENVELOPE_KEYS = new Set([
   'ciphertext',
   'sentAt',
 ]);
-const CALL_SIGNAL_KEYS = new Set(['type', 'fromId', 'payload']);
 const PARTICIPANT_KEYS = new Set(['id', 'displayName', 'role', 'online', 'videoEnabled']);
 const ICE_SERVER_KEYS = new Set(['urls', 'username', 'credential']);
 
@@ -445,7 +448,7 @@ const CLIENT_KEYS = {
     'authTag',
   ]),
   typing: new Set(['type', 'version', 'isTyping']),
-  call_signal: new Set(['type', 'version', 'signal']),
+  call_signal: new Set(['type', 'version', 'envelope']),
   notify_activity: new Set(['type', 'version']),
 } as const;
 
@@ -499,7 +502,7 @@ const SERVER_KEYS = {
     'authTag',
   ]),
   typing: new Set(['type', 'version', 'participantId', 'isTyping']),
-  call_signal: new Set(['type', 'version', 'signal']),
+  call_signal: new Set(['type', 'version', 'envelope']),
   activity_reset: new Set(['type', 'version', 'expiresAt']),
   room_expired: new Set(['type', 'version', 'reason']),
   room_error: new Set(['type', 'version', 'code', 'message']),
@@ -538,14 +541,6 @@ const ROOM_EXPIRY_REASONS = new Set<RoomExpiryReason>([
   'hard_ttl',
   'host_left',
   'grace_timeout',
-]);
-
-const CALL_SIGNAL_TYPES = new Set<CallSignal['type']>([
-  'offer',
-  'answer',
-  'ice',
-  'media_state',
-  'hangup',
 ]);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -646,21 +641,6 @@ function parseWireEncryptedEnvelope(raw: unknown): WireEncryptedEnvelope | null 
     iv: raw.iv,
     ciphertext: raw.ciphertext,
     sentAt: raw.sentAt,
-  };
-}
-
-function parseCallSignal(raw: unknown): CallSignal | null {
-  if (!isPlainObject(raw) || !hasOnlyAllowedKeys(raw, CALL_SIGNAL_KEYS)) {
-    return null;
-  }
-  if (typeof raw.type !== 'string' || !CALL_SIGNAL_TYPES.has(raw.type as CallSignal['type'])) {
-    return null;
-  }
-  if (!isBoundedString(raw.fromId, 0, 128)) return null;
-  return {
-    type: raw.type as CallSignal['type'],
-    fromId: raw.fromId,
-    ...(raw.payload !== undefined ? { payload: raw.payload } : {}),
   };
 }
 
@@ -928,12 +908,12 @@ export function parseClientWsMessage(raw: unknown): ClientWsMessage | null {
 
     case 'call_signal': {
       if (!hasOnlyAllowedKeys(raw, CLIENT_KEYS.call_signal)) return null;
-      const signal = parseCallSignal(raw.signal);
-      if (!signal) return null;
+      const envelope = parseWireEncryptedEnvelope(raw.envelope);
+      if (!envelope || envelope.version !== WS_PROTOCOL_VERSION) return null;
       return {
         type: 'call_signal',
         version: WS_PROTOCOL_VERSION,
-        signal,
+        envelope,
       };
     }
 
@@ -1154,12 +1134,12 @@ export function parseServerWsMessage(raw: unknown): ServerWsMessage | null {
 
     case 'call_signal': {
       if (!hasOnlyAllowedKeys(raw, SERVER_KEYS.call_signal)) return null;
-      const signal = parseCallSignal(raw.signal);
-      if (!signal) return null;
+      const envelope = parseWireEncryptedEnvelope(raw.envelope);
+      if (!envelope || envelope.version !== WS_PROTOCOL_VERSION) return null;
       return {
         type: 'call_signal',
         version: WS_PROTOCOL_VERSION,
-        signal,
+        envelope,
       };
     }
 

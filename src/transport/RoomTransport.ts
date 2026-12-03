@@ -1,5 +1,4 @@
 import type {
-  CallSignal,
   E2eeSuite,
   EncryptedEnvelope,
   RoomMode,
@@ -49,7 +48,7 @@ export interface RoomTransport {
     authTag: string;
   }): Promise<void>;
   setTyping(isTyping: boolean): Promise<void>;
-  sendCallSignal(signal: CallSignal): Promise<void>;
+  sendCallSignal(envelope: EncryptedEnvelope): Promise<void>;
   notifyActivity(): Promise<void>;
   subscribe(listener: (event: TransportEvent) => void): () => void;
   dispose(): void;

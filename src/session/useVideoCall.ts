@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   CallLayout,
+  CallSignal,
   IceServerConfig,
   Participant,
   RoomMode,
@@ -20,6 +21,8 @@ export type RemoteCallNoticeKind = 'muted' | 'cameraOff' | 'leftCall';
 
 export interface UseVideoCallOptions {
   transport: RoomTransport;
+  sendCallSignal?: (signal: CallSignal) => Promise<void>;
+  subscribeCallSignals?: (listener: (signal: CallSignal) => void) => () => void;
   mediaPort?: MediaPort;
   localParticipant: Participant | null;
   remoteParticipant: Participant | null;
@@ -55,8 +58,11 @@ export interface VideoCallController {
 
 export function useVideoCall({
   transport,
+  sendCallSignal,
+  subscribeCallSignals,
   mediaPort: providedMediaPort,
   localParticipant,
+  remoteParticipant,
   isInRoom,
   e2eeVerified = true,
   roomMode = 'normal',
@@ -67,6 +73,10 @@ export function useVideoCall({
   const mediaPortRef = useRef<MediaPort | null>(null);
   const e2eeVerifiedRef = useRef(e2eeVerified);
   e2eeVerifiedRef.current = e2eeVerified;
+  const remoteParticipantRef = useRef(remoteParticipant);
+  remoteParticipantRef.current = remoteParticipant;
+  const sendCallSignalRef = useRef(sendCallSignal);
+  sendCallSignalRef.current = sendCallSignal;
 
   if (!isTorMode && !mediaPortRef.current) {
     if (providedMediaPort) {
@@ -100,7 +110,16 @@ export function useVideoCall({
     if (!mediaPort) return;
 
     setSnapshot(mediaPort.getSnapshot());
-    mediaPort.setSignalSender((signal) => transport.sendCallSignal(signal));
+    mediaPort.setSignalSender(
+      sendCallSignalRef.current
+        ? (signal) => {
+            if (isTorMode || !e2eeVerifiedRef.current || !sendCallSignalRef.current) {
+              return Promise.resolve();
+            }
+            return sendCallSignalRef.current(signal);
+          }
+        : null,
+    );
 
     const unsubscribeMedia = mediaPort.subscribe((event: MediaPortEvent) => {
       if (event.type === 'state') {
@@ -129,11 +148,18 @@ export function useVideoCall({
       }
     });
 
+    const unsubscribeCallSignals = subscribeCallSignals
+      ? subscribeCallSignals((signal) => {
+          if (isTorMode || !e2eeVerifiedRef.current) return;
+          if (remoteParticipantRef.current && signal.fromId !== remoteParticipantRef.current.id) {
+            return;
+          }
+          void mediaPort.handleSignal(signal);
+        })
+      : () => {};
+
     const unsubscribeTransport = transport.subscribe((event: TransportEvent) => {
-      if (event.type === 'call_signal') {
-        if (!e2eeVerifiedRef.current) return;
-        void mediaPort.handleSignal(event.signal);
-      } else if (event.type === 'participant_left') {
+      if (event.type === 'participant_left') {
         void mediaPort.handleSignal({ type: 'hangup', fromId: event.participantId });
       } else if (event.type === 'room_expired') {
         setPreviewOpen(false);
@@ -144,6 +170,7 @@ export function useVideoCall({
 
     return () => {
       unsubscribeMedia();
+      unsubscribeCallSignals();
       unsubscribeTransport();
       mediaPort.setSignalSender(null);
       const currentPhase = mediaPort.getSnapshot().phase;
@@ -153,7 +180,7 @@ export function useVideoCall({
         void mediaPort.endCall();
       }
     };
-  }, [isInRoom, isTorMode, transport]);
+  }, [isInRoom, isTorMode, subscribeCallSignals, transport]);
 
   useEffect(() => {
     if (isTorMode || !isInRoom) return;

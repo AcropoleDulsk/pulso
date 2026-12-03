@@ -57,6 +57,8 @@ function AppContent({
 
   const videoCall = useVideoCall({
     transport: session.transport,
+    sendCallSignal: session.sendCallSignal,
+    subscribeCallSignals: session.subscribeCallSignals,
     mediaPort,
     localParticipant: session.localParticipant,
     remoteParticipant,

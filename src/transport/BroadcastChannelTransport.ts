@@ -12,7 +12,6 @@ import {
 import { E2EE_SUITE_V2 } from '../../shared/protocol';
 import { formatRoomCode, isValidRoomCode } from '../domain/roomCode';
 import type {
-  CallSignal,
   E2eeSuite,
   EncryptedEnvelope,
   Participant,
@@ -114,7 +113,7 @@ type WireMessage =
       authTag: string;
     }
   | { kind: 'typing'; senderId: string; isTyping: boolean }
-  | { kind: 'call_signal'; senderId: string; signal: CallSignal }
+  | { kind: 'call_signal'; senderId: string; envelope: EncryptedEnvelope }
   | { kind: 'activity_reset'; senderId: string; expiresAt: number };
 
 function createVolatileId(): string {
@@ -672,7 +671,11 @@ export class BroadcastChannelTransport implements RoomTransport {
         break;
       }
       case 'call_signal': {
-        this.emit({ type: 'call_signal', signal: msg.signal });
+        if (this.mode === 'tor') return;
+        this.emit({
+          type: 'call_signal',
+          envelope: { ...msg.envelope, senderId: msg.senderId },
+        });
         break;
       }
       case 'activity_reset': {
@@ -791,12 +794,20 @@ export class BroadcastChannelTransport implements RoomTransport {
     } satisfies WireMessage);
   }
 
-  async sendCallSignal(signal: CallSignal): Promise<void> {
+  async sendCallSignal(envelope: EncryptedEnvelope): Promise<void> {
     if (!this.channel || !this.localParticipant) return;
+    if (this.mode === 'tor') {
+      this.emit({
+        type: 'room_error',
+        code: 'tor_video_blocked',
+        message: 'Video calls are blocked in Tor mode',
+      });
+      return;
+    }
     this.channel.postMessage({
       kind: 'call_signal',
       senderId: this.localParticipant.id,
-      signal,
+      envelope,
     } satisfies WireMessage);
   }
 

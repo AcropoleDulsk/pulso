@@ -12,7 +12,6 @@ import {
 import { E2EE_SUITE_V2 } from '../../shared/protocol';
 import { formatRoomCode, isValidRoomCode } from '../domain/roomCode';
 import type {
-  CallSignal,
   E2eeSuite,
   EncryptedEnvelope,
   Participant,
@@ -263,6 +262,29 @@ export class InMemoryTransportHub {
     const room = this.rooms.get(code);
     if (!room) return;
 
+    if (event.type === 'call_signal') {
+      if (room.mode === 'tor') {
+        sender._emit({
+          type: 'room_error',
+          code: 'tor_video_blocked',
+          message: 'Video calls are blocked in Tor mode',
+        });
+        return;
+      }
+      const peer = room.host === sender ? room.guest : room.guest === sender ? room.host : null;
+      if (!peer || !sender.participant) return;
+      peer._emit({
+        type: 'call_signal',
+        envelope: {
+          ...event.envelope,
+          roomCode: room.roomCode,
+          senderId: sender.participant.id,
+          senderRole: sender.participant.role,
+        },
+      });
+      return;
+    }
+
     const peer = room.host === sender ? room.guest : room.guest === sender ? room.host : null;
     if (peer) {
       peer._emit(event);
@@ -436,9 +458,9 @@ class InMemoryClient implements RoomTransport {
     });
   }
 
-  async sendCallSignal(signal: CallSignal): Promise<void> {
+  async sendCallSignal(envelope: EncryptedEnvelope): Promise<void> {
     if (this.disposed) return;
-    this.hub._forwardToPeer(this, { type: 'call_signal', signal });
+    this.hub._forwardToPeer(this, { type: 'call_signal', envelope });
   }
 
   async notifyActivity(): Promise<void> {

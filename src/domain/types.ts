@@ -1,5 +1,6 @@
 import type {
   CallSignal,
+  CallSignalType,
   E2eeSuite,
   IceServerConfig,
   Participant,
@@ -13,6 +14,7 @@ import type {
 
 export type {
   CallSignal,
+  CallSignalType,
   E2eeSuite,
   IceServerConfig,
   Participant,
@@ -119,7 +121,7 @@ export type TransportEvent =
     }
   | {
       type: 'call_signal';
-      signal: CallSignal;
+      envelope: EncryptedEnvelope;
     }
   | {
       type: 'activity_reset';

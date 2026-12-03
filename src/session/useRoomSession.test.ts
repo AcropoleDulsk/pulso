@@ -580,4 +580,250 @@ describe('useRoomSession v2 (P256-MLKEM1024, SAS Hard Gate, RAM hygiene, 30s re-
     expect(sentRekeys).toHaveLength(0);
     guestSession.destroy();
   });
+
+  it('encrypts call_signal with dedicated signal subkeys and independent monotonic seq, and drops pre-SAS, replayed, or divergent-sender signals', async () => {
+    const hub = new InMemoryTransportHub();
+    const hostTransport = hub.createTransport();
+    const guestTransport = hub.createTransport();
+
+    const hostSentEnvelopes: any[] = [];
+    const guestSentEnvelopes: any[] = [];
+    const guestInjectedListeners = new Set<(e: any) => void>();
+
+    const wrappedHostTransport = {
+      createRoom: (p: any) => hostTransport.createRoom(p),
+      joinRoom: (p: any) => hostTransport.joinRoom(p),
+      leaveRoom: () => hostTransport.leaveRoom(),
+      sendEncryptedMessage: (e: any) => hostTransport.sendEncryptedMessage(e),
+      sendKeyExchange: (k: any, o: any) => hostTransport.sendKeyExchange(k, o),
+      sendKeyConfirm: (p: any) => hostTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p: any) => hostTransport.sendSasConfirm!(p),
+      sendSasReject: (p: any) => hostTransport.sendSasReject!(p),
+      sendRekeyExchange: (p: any) => hostTransport.sendRekeyExchange!(p),
+      setTyping: (t: any) => hostTransport.setTyping(t),
+      sendCallSignal: (env: any) => {
+        hostSentEnvelopes.push(env);
+        return hostTransport.sendCallSignal(env);
+      },
+      notifyActivity: () => hostTransport.notifyActivity(),
+      subscribe: (l: any) => hostTransport.subscribe(l),
+      dispose: () => hostTransport.dispose(),
+    };
+
+    const wrappedGuestTransport = {
+      createRoom: (p: any) => guestTransport.createRoom(p),
+      joinRoom: (p: any) => guestTransport.joinRoom(p),
+      leaveRoom: () => guestTransport.leaveRoom(),
+      sendEncryptedMessage: (e: any) => guestTransport.sendEncryptedMessage(e),
+      sendKeyExchange: (k: any, o: any) => guestTransport.sendKeyExchange(k, o),
+      sendKeyConfirm: (p: any) => guestTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p: any) => guestTransport.sendSasConfirm!(p),
+      sendSasReject: (p: any) => guestTransport.sendSasReject!(p),
+      sendRekeyExchange: (p: any) => guestTransport.sendRekeyExchange!(p),
+      setTyping: (t: any) => guestTransport.setTyping(t),
+      sendCallSignal: (env: any) => {
+        guestSentEnvelopes.push(env);
+        return guestTransport.sendCallSignal(env);
+      },
+      notifyActivity: () => guestTransport.notifyActivity(),
+      subscribe: (l: any) => {
+        guestInjectedListeners.add(l);
+        const unsub = guestTransport.subscribe(l);
+        return () => {
+          guestInjectedListeners.delete(l);
+          unsub();
+        };
+      },
+      dispose: () => guestTransport.dispose(),
+    };
+
+    const hostHook = renderHook(() => useRoomSession({ transport: wrappedHostTransport as any }));
+    await act(async () => {
+      await hostHook.result.current.createRoom('Ana', 'normal');
+    });
+    await waitFor(() => {
+      expect(hostHook.result.current.inviteUrl).toContain('#k=');
+    });
+    const inviteUrl = hostHook.result.current.inviteUrl!;
+
+    const guestHook = renderHook(() =>
+      useRoomSession({ transport: wrappedGuestTransport as any, initialUrl: inviteUrl }),
+    );
+    await waitFor(() => {
+      expect(hostHook.result.current.e2eeState).toBe('awaiting_sas');
+      expect(guestHook.result.current.e2eeState).toBe('awaiting_sas');
+    });
+
+    const receivedOnGuest: any[] = [];
+    const receivedOnHost: any[] = [];
+    const unsubGuest = guestHook.result.current.subscribeCallSignals((sig) =>
+      receivedOnGuest.push(sig),
+    );
+    const unsubHost = hostHook.result.current.subscribeCallSignals((sig) =>
+      receivedOnHost.push(sig),
+    );
+
+    // Pre-SAS hard gate: sendCallSignal must NOT transmit anything before verified
+    await act(async () => {
+      await hostHook.result.current.sendCallSignal({
+        type: 'offer',
+        fromId: hostHook.result.current.localParticipant!.id,
+        callId: 'pre-sas-call',
+        dtlsFingerprints: [
+          'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99',
+        ],
+        payload: { type: 'offer', sdp: 'v=0' },
+      });
+    });
+    expect(hostSentEnvelopes).toHaveLength(0);
+
+    // Mutual SAS verification unlocks verified state
+    await act(async () => {
+      await hostHook.result.current.confirmSas();
+      await guestHook.result.current.confirmSas();
+    });
+    await waitFor(() => {
+      expect(hostHook.result.current.e2eeState).toBe('verified');
+      expect(guestHook.result.current.e2eeState).toBe('verified');
+    });
+
+    const fp =
+      'AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99';
+
+    // Send a text message first (text seq = 1), then call_signal (signal seq = 1 — independent counter)
+    await act(async () => {
+      await hostHook.result.current.sendMessage('Texto antes do vídeo');
+      await hostHook.result.current.sendCallSignal({
+        type: 'offer',
+        fromId: 'spoofed-by-caller',
+        callId: 'call-uuid-99',
+        dtlsFingerprints: [fp],
+        payload: { type: 'offer', sdp: 'v=0\r\na=fingerprint:sha-256 secret-offer\r\n' },
+      });
+      await hostHook.result.current.sendCallSignal({
+        type: 'ice',
+        fromId: hostHook.result.current.localParticipant!.id,
+        callId: 'call-uuid-99',
+        payload: { candidate: 'candidate:1 1 UDP 1 127.0.0.1 9999 typ host' },
+      });
+    });
+
+    await waitFor(() => {
+      expect(receivedOnGuest).toHaveLength(2);
+    });
+
+    expect(hostSentEnvelopes).toHaveLength(2);
+    expect(hostSentEnvelopes[0].seq).toBe(1);
+    expect(hostSentEnvelopes[1].seq).toBe(2);
+    const wireJson = JSON.stringify(hostSentEnvelopes);
+    expect(wireJson).not.toContain('secret-offer');
+    expect(wireJson).not.toContain('call-uuid-99');
+    expect(wireJson).not.toContain('"offer"');
+
+    // fromId must be stamped from authenticated envelope.senderId, never caller spoof
+    expect(receivedOnGuest[0]).toEqual({
+      type: 'offer',
+      fromId: hostHook.result.current.localParticipant!.id,
+      callId: 'call-uuid-99',
+      dtlsFingerprints: [fp],
+      payload: { type: 'offer', sdp: 'v=0\r\na=fingerprint:sha-256 secret-offer\r\n' },
+    });
+    expect(receivedOnGuest[1]).toEqual({
+      type: 'ice',
+      fromId: hostHook.result.current.localParticipant!.id,
+      callId: 'call-uuid-99',
+      payload: { candidate: 'candidate:1 1 UDP 1 127.0.0.1 9999 typ host' },
+    });
+
+    // Replay of envelope #1 and divergent senderId must both be dropped
+    await act(async () => {
+      for (const l of guestInjectedListeners) {
+        l({ type: 'call_signal', envelope: hostSentEnvelopes[0] });
+        l({
+          type: 'call_signal',
+          envelope: { ...hostSentEnvelopes[0], seq: 99, senderId: 'mallory-id' },
+        });
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    });
+    expect(receivedOnGuest).toHaveLength(2);
+
+    // Guest replies with media_state + hangup
+    await act(async () => {
+      await guestHook.result.current.sendCallSignal({
+        type: 'media_state',
+        fromId: guestHook.result.current.localParticipant!.id,
+        callId: 'call-uuid-99',
+        payload: { inCall: true, micEnabled: true, cameraEnabled: false, screenSharing: false },
+      });
+    });
+    await waitFor(() => {
+      expect(receivedOnHost).toHaveLength(1);
+    });
+    expect(receivedOnHost[0].type).toBe('media_state');
+    expect(guestSentEnvelopes[0].seq).toBe(1);
+
+    unsubGuest();
+    unsubHost();
+  });
+
+  it('blocks sendCallSignal and drops incoming call_signal envelopes in Tor Mode', async () => {
+    const hub = new InMemoryTransportHub();
+    const hostTransport = hub.createTransport();
+    const sentEnvelopes: any[] = [];
+    const wrappedHost = {
+      ...hostTransport,
+      createRoom: (p: any) => hostTransport.createRoom(p),
+      joinRoom: (p: any) => hostTransport.joinRoom(p),
+      leaveRoom: () => hostTransport.leaveRoom(),
+      sendEncryptedMessage: (e: any) => hostTransport.sendEncryptedMessage(e),
+      sendKeyExchange: (k: any, o: any) => hostTransport.sendKeyExchange(k, o),
+      sendKeyConfirm: (p: any) => hostTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p: any) => hostTransport.sendSasConfirm!(p),
+      sendSasReject: (p: any) => hostTransport.sendSasReject!(p),
+      sendRekeyExchange: (p: any) => hostTransport.sendRekeyExchange!(p),
+      setTyping: (t: any) => hostTransport.setTyping(t),
+      sendCallSignal: (e: any) => {
+        sentEnvelopes.push(e);
+        return hostTransport.sendCallSignal(e);
+      },
+      notifyActivity: () => hostTransport.notifyActivity(),
+      subscribe: (l: any) => hostTransport.subscribe(l),
+      dispose: () => hostTransport.dispose(),
+    };
+
+    const hostHook = renderHook(() => useRoomSession({ transport: wrappedHost as any }));
+    await act(async () => {
+      await hostHook.result.current.createRoom('Ana', 'tor', {
+        mode: 'tor',
+        onionAddress: `http://${'a'.repeat(56)}.onion`,
+      });
+    });
+    await waitFor(() => {
+      expect(hostHook.result.current.inviteUrl).toContain('#k=');
+    });
+
+    const guestHook = renderHook(() =>
+      useRoomSession({ transport: hub.createTransport(), initialUrl: hostHook.result.current.inviteUrl! }),
+    );
+    await waitFor(() => {
+      expect(hostHook.result.current.e2eeState).toBe('awaiting_sas');
+      expect(guestHook.result.current.e2eeState).toBe('awaiting_sas');
+    });
+    await act(async () => {
+      await hostHook.result.current.confirmSas();
+      await guestHook.result.current.confirmSas();
+    });
+    await waitFor(() => {
+      expect(hostHook.result.current.e2eeState).toBe('verified');
+    });
+
+    await act(async () => {
+      await hostHook.result.current.sendCallSignal({
+        type: 'hangup',
+        fromId: hostHook.result.current.localParticipant!.id,
+      });
+    });
+    expect(sentEnvelopes).toHaveLength(0);
+  });
 });

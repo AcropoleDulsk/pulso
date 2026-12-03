@@ -338,10 +338,15 @@ describe('PULSO Tor Mode, Honest Normal Runtime Guidance & Strict MediaPort Bloc
     hostListeners.forEach((listener) =>
       listener({
         type: 'call_signal',
-        signal: {
-          type: 'media_state',
-          fromId: 'rogue-peer',
-          payload: { inCall: true, micEnabled: true, cameraEnabled: true, screenSharing: false },
+        envelope: {
+          version: 2,
+          roomCode: 'T7R2-M9P4',
+          senderId: 'rogue-peer',
+          senderRole: 'guest',
+          seq: 1,
+          iv: 'AAAAAAAAAAAAAAAA',
+          ciphertext: 'Y2lwaGVy',
+          sentAt: Date.now(),
         },
       }),
     );

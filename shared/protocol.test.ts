@@ -22,6 +22,8 @@ const VALID_32B_B = encodeBase64Url(new Uint8Array(32).fill(0x22));
 const VALID_16B = encodeBase64Url(new Uint8Array(16).fill(0x33));
 const VALID_48B = encodeBase64Url(new Uint8Array(48).fill(0x44));
 const VALID_1568B = encodeBase64Url(new Uint8Array(1568).fill(0x55));
+const VALID_IV_B64 = Buffer.from(new Uint8Array(12).fill(0x66)).toString('base64');
+const VALID_CIPHER_B64 = Buffer.from(new Uint8Array(32).fill(0x77)).toString('base64');
 const VALID_ONION = `http://${'a'.repeat(56)}.onion`;
 const VALID_JWK = {
   kty: 'EC',
@@ -230,6 +232,36 @@ describe('shared/protocol WS_PROTOCOL_VERSION = 2 strict parsers', () => {
         authTag: VALID_48B,
       }),
     ).toBeTruthy();
+
+    expect(
+      parseClientWsMessage({
+        type: 'call_signal',
+        version: 2,
+        envelope: {
+          version: 2,
+          roomCode: 'x9k2p7m4',
+          senderId: 'p1',
+          senderRole: 'host',
+          seq: 1,
+          iv: VALID_IV_B64,
+          ciphertext: VALID_CIPHER_B64,
+          sentAt: 1_700_000_000_000,
+        },
+      }),
+    ).toEqual({
+      type: 'call_signal',
+      version: 2,
+      envelope: {
+        version: 2,
+        roomCode: 'X9K2-P7M4',
+        senderId: 'p1',
+        senderRole: 'host',
+        seq: 1,
+        iv: VALID_IV_B64,
+        ciphertext: VALID_CIPHER_B64,
+        sentAt: 1_700_000_000_000,
+      },
+    });
   });
 
   it('rejects extra properties, v1 messages, hasSecret, private JWK d, invalid onionAddress, and malformed fields', () => {
@@ -329,6 +361,51 @@ describe('shared/protocol WS_PROTOCOL_VERSION = 2 strict parsers', () => {
         },
       }),
     ).toBeNull();
+
+    // Legacy plaintext call_signal rejected
+    expect(
+      parseClientWsMessage({
+        type: 'call_signal',
+        version: 2,
+        signal: { type: 'offer', fromId: 'p1', payload: { sdp: 'v=0' } },
+      }),
+    ).toBeNull();
+
+    // call_signal with envelope version 1 or extra fields rejected
+    expect(
+      parseClientWsMessage({
+        type: 'call_signal',
+        version: 2,
+        envelope: {
+          version: 1,
+          roomCode: 'X9K2-P7M4',
+          senderId: 'p1',
+          senderRole: 'host',
+          seq: 1,
+          iv: VALID_IV_B64,
+          ciphertext: VALID_CIPHER_B64,
+          sentAt: 1000,
+        },
+      }),
+    ).toBeNull();
+
+    expect(
+      parseClientWsMessage({
+        type: 'call_signal',
+        version: 2,
+        envelope: {
+          version: 2,
+          roomCode: 'X9K2-P7M4',
+          senderId: 'p1',
+          senderRole: 'host',
+          senderName: 'Leaked',
+          seq: 1,
+          iv: VALID_IV_B64,
+          ciphertext: VALID_CIPHER_B64,
+          sentAt: 1000,
+        },
+      }),
+    ).toBeNull();
   });
 
   it('parses valid v2 server messages and rejects malformed or extra-property server frames', () => {
@@ -391,6 +468,49 @@ describe('shared/protocol WS_PROTOCOL_VERSION = 2 strict parsers', () => {
         version: 2,
         code: 'invalid_invite',
         extra: 1,
+      }),
+    ).toBeNull();
+
+    // Encrypted call_signal server frame accepted; legacy plaintext and v1 envelope rejected
+    expect(
+      parseServerWsMessage({
+        type: 'call_signal',
+        version: 2,
+        envelope: {
+          version: 2,
+          roomCode: 'X9K2-P7M4',
+          senderId: 'p1',
+          senderRole: 'host',
+          seq: 1,
+          iv: VALID_IV_B64,
+          ciphertext: VALID_CIPHER_B64,
+          sentAt: 1_700_000_000_000,
+        },
+      }),
+    ).toBeTruthy();
+
+    expect(
+      parseServerWsMessage({
+        type: 'call_signal',
+        version: 2,
+        signal: { type: 'offer', fromId: 'p1', payload: {} },
+      }),
+    ).toBeNull();
+
+    expect(
+      parseServerWsMessage({
+        type: 'call_signal',
+        version: 2,
+        envelope: {
+          version: 1,
+          roomCode: 'X9K2-P7M4',
+          senderId: 'p1',
+          senderRole: 'host',
+          seq: 1,
+          iv: VALID_IV_B64,
+          ciphertext: VALID_CIPHER_B64,
+          sentAt: 1_700_000_000_000,
+        },
       }),
     ).toBeNull();
   });

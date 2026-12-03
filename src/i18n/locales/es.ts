@@ -61,6 +61,7 @@ export const es: TranslationDictionary = {
     mediaUnavailable: 'La cámara o el micrófono no están disponibles en este dispositivo.',
     mediaConnectionFailed: 'No se pudo establecer la videollamada. Puedes seguir enviando mensajes efímeros.',
     mediaConnectionFailedNoTurn: 'La Videollamada P2P fue bloqueada por NAT o firewall (sin servidor TURN configurado en esta Instancia). Tus Mensajes Efímeros de texto siguen funcionando normalmente.',
+    mediaDtlsFingerprintMismatch: 'Falló la verificación del certificado DTLS de la Videollamada (posible manipulación). La llamada se cerró por seguridad.',
     screenShareDenied: 'Pantalla compartida cancelada o no autorizada.',
   },
   room: {

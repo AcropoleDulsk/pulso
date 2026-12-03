@@ -10,7 +10,8 @@ export type MediaErrorCode =
   | 'permission_denied'
   | 'media_unavailable'
   | 'screen_share_denied'
-  | 'connection_failed';
+  | 'connection_failed'
+  | 'dtls_fingerprint_mismatch';
 
 export type MediaCallPhase = 'idle' | 'previewing' | 'active';
 
@@ -37,6 +38,7 @@ export interface MediaStateSnapshot {
   remoteMicMuted: boolean;
   remoteCameraOff: boolean;
   remoteScreenSharing: boolean;
+  dtlsVerified: boolean;
   error: MediaErrorCode | null;
 }
 
@@ -99,6 +101,7 @@ export function createInitialMediaSnapshot(): MediaStateSnapshot {
     remoteMicMuted: false,
     remoteCameraOff: false,
     remoteScreenSharing: false,
+    dtlsVerified: false,
     error: null,
   };
 }
@@ -126,9 +129,15 @@ export function applyRemoteMediaStateSignal(
     };
   }
 
-  if (signal.type === 'media_state' && signal.payload && typeof signal.payload === 'object') {
-    const payload = signal.payload as MediaStateSignalPayload;
-    if (!payload.inCall) {
+  if (
+    signal.type === 'media_state' &&
+    signal.payload &&
+    typeof signal.payload === 'object' &&
+    !Array.isArray(signal.payload)
+  ) {
+    const raw = signal.payload as Record<string, unknown>;
+    const inCall = raw.inCall === true;
+    if (!inCall) {
       const events: MediaPortEvent[] = snapshot.remoteInCall ? [{ type: 'peer_left_call' }] : [];
       return {
         patch: {
@@ -142,8 +151,11 @@ export function applyRemoteMediaStateSignal(
       };
     }
 
-    const nextMuted = !payload.micEnabled;
-    const nextCamOff = !payload.cameraEnabled;
+    const micEnabled = raw.micEnabled === true;
+    const cameraEnabled = raw.cameraEnabled === true;
+    const screenSharing = raw.screenSharing === true;
+    const nextMuted = !micEnabled;
+    const nextCamOff = !cameraEnabled;
     const events: MediaPortEvent[] = [];
 
     if (snapshot.remoteInCall && nextMuted !== snapshot.remoteMicMuted) {
@@ -158,7 +170,7 @@ export function applyRemoteMediaStateSignal(
         remoteInCall: true,
         remoteMicMuted: nextMuted,
         remoteCameraOff: nextCamOff,
-        remoteScreenSharing: payload.screenSharing,
+        remoteScreenSharing: screenSharing,
       },
       events,
     };

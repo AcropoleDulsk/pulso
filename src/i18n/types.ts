@@ -51,6 +51,7 @@ export interface TranslationDictionary {
     mediaUnavailable: string;
     mediaConnectionFailed: string;
     mediaConnectionFailedNoTurn: string;
+    mediaDtlsFingerprintMismatch: string;
     screenShareDenied: string;
   };
   room: {

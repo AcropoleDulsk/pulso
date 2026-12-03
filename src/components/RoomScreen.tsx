@@ -185,6 +185,7 @@ export function RoomScreen({
     connection_failed: isNatBlockedWithoutTurn
       ? t.errors.mediaConnectionFailedNoTurn
       : t.errors.mediaConnectionFailed,
+    dtls_fingerprint_mismatch: t.errors.mediaDtlsFingerprintMismatch,
     screen_share_denied: t.errors.screenShareDenied,
   };
 

@@ -61,6 +61,7 @@ export const zhCN: TranslationDictionary = {
     mediaUnavailable: '此设备上无法使用摄像头或麦克风。',
     mediaConnectionFailed: '无法建立视频通话连接，您仍可继续发送阅后即焚消息。',
     mediaConnectionFailedNoTurn: 'P2P 视频通话被 NAT 或防火墙阻止（当前实例未配置 TURN 服务器）。您的文本阅后即焚消息仍可正常使用。',
+    mediaDtlsFingerprintMismatch: '视频通话 DTLS 证书指纹校验失败（可能存在中间人篡改），出于安全考虑已立即终止通话。',
     screenShareDenied: '屏幕共享已取消或未获授权。',
   },
   room: {

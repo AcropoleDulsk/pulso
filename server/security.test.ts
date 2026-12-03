@@ -910,14 +910,23 @@ describe('Fastify /ws security integration (rate limits, capacity, 64 KB limit, 
     ws.send(JSON.stringify({ type: 'typing', version: WS_PROTOCOL_VERSION, isTyping: false }));
     expect(await rateErrP).toMatchObject({ type: 'room_error', code: 'rate_limited' });
 
-    // call_signal has separate higher quota (6); each allowed call_signal emits activity_reset
+      // call_signal has separate higher quota (6); each allowed call_signal emits activity_reset
     for (let i = 0; i < 6; i++) {
       const resetP = nextServerMessage(ws);
       ws.send(
         JSON.stringify({
           type: 'call_signal',
           version: WS_PROTOCOL_VERSION,
-          signal: { type: 'ice', fromId: 'x', payload: { i } },
+          envelope: {
+            version: WS_PROTOCOL_VERSION,
+            roomCode: 'R4TE-M2P4',
+            senderId: 'x',
+            senderRole: 'host',
+            seq: i + 1,
+            iv: Buffer.from(new Uint8Array(12).fill(i + 1)).toString('base64'),
+            ciphertext: Buffer.from(new Uint8Array(24).fill(0x5a)).toString('base64'),
+            sentAt: 1_700_000_000_000 + i,
+          },
         }),
       );
       expect((await resetP).type).toBe('activity_reset');
@@ -927,7 +936,16 @@ describe('Fastify /ws security integration (rate limits, capacity, 64 KB limit, 
       JSON.stringify({
         type: 'call_signal',
         version: WS_PROTOCOL_VERSION,
-        signal: { type: 'ice', fromId: 'x', payload: { i: 7 } },
+        envelope: {
+          version: WS_PROTOCOL_VERSION,
+          roomCode: 'R4TE-M2P4',
+          senderId: 'x',
+          senderRole: 'host',
+          seq: 7,
+          iv: Buffer.from(new Uint8Array(12).fill(7)).toString('base64'),
+          ciphertext: Buffer.from(new Uint8Array(24).fill(0x5a)).toString('base64'),
+          sentAt: 1_700_000_000_007,
+        },
       }),
     );
     expect(await callRateErrP).toMatchObject({ type: 'room_error', code: 'rate_limited' });

@@ -13,7 +13,6 @@ import {
 } from '../../shared/protocol';
 import { formatRoomCode, isValidRoomCode } from '../domain/roomCode';
 import type {
-  CallSignal,
   EncryptedEnvelope,
   TransportEvent,
 } from '../domain/types';
@@ -572,7 +571,7 @@ export class WebSocketTransport implements RoomTransport {
       case 'call_signal': {
         this.emit({
           type: 'call_signal',
-          signal: msg.signal,
+          envelope: toWireEnvelope(msg.envelope),
         });
         break;
       }
@@ -807,12 +806,12 @@ export class WebSocketTransport implements RoomTransport {
     });
   }
 
-  async sendCallSignal(signal: CallSignal): Promise<void> {
+  async sendCallSignal(envelope: EncryptedEnvelope): Promise<void> {
     if (this.disposed || !this.inRoom) return;
     this.sendClientMessage({
       type: 'call_signal',
       version: WS_PROTOCOL_VERSION,
-      signal,
+      envelope: toWireEnvelope(envelope),
     });
   }
 
