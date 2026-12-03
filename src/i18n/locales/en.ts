@@ -47,6 +47,7 @@ export const en: TranslationDictionary = {
   },
   errors: {
     invalid_code: 'Invalid room code. Check the 8 characters (e.g. A7K9-M2P4).',
+    invalid_invite: 'Invalid or incomplete invite. Paste the full invite link or invite with secret.',
     room_not_found: 'Room not found or already expired.',
     room_full: 'This 1:1 room is already occupied by 2 participants.',
     room_expired: 'This room has expired or was closed by the host.',

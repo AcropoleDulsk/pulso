@@ -3,14 +3,18 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computeJoinProof, deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
 import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
 import {
   createServer,
+  isAllowedWsOrigin,
   resolveDefaultStaticDir,
   resolveOriginIp,
   resolveTrustProxy,
 } from './app';
 import { ManualClock } from './clock';
+
+const APP_TEST_SECRET = encodeBase64Url(new Uint8Array(32).fill(0x21));
 
 function nextWsMessage(ws: { once: (event: string, cb: (data: Buffer) => void) => void }): Promise<ServerWsMessage> {
   return new Promise((resolve) => {
@@ -136,6 +140,7 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     cleanups.push(() => hostWs.close());
     cleanups.push(() => guestWs.close());
 
+    const joinAuthKey = await deriveJoinAuthKey(APP_TEST_SECRET, 'X9K2-P7M4');
     const hostJoinedPromise = nextWsMessage(hostWs);
     hostWs.send(
       JSON.stringify({
@@ -144,10 +149,29 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
         roomCode: 'X9K2-P7M4',
         displayName: 'Ana',
         mode: 'normal',
+        joinAuthKey,
       }),
     );
     const hostJoined = await hostJoinedPromise;
     expect(hostJoined.type).toBe('room_joined');
+
+    const challengePromise = nextWsMessage(guestWs);
+    guestWs.send(
+      JSON.stringify({
+        type: 'join_init',
+        version: WS_PROTOCOL_VERSION,
+        roomCode: 'X9K2-P7M4',
+      }),
+    );
+    const challenge = await challengePromise;
+    expect(challenge.type).toBe('join_challenge');
+    if (challenge.type !== 'join_challenge') throw new Error('Expected join_challenge');
+
+    const joinProof = await computeJoinProof(joinAuthKey, {
+      roomCode: challenge.roomCode,
+      roomSessionId: challenge.roomSessionId,
+      challengeNonce: challenge.challengeNonce,
+    });
 
     const hostPeerPromise = nextWsMessage(hostWs);
     const guestJoinedPromise = nextWsMessage(guestWs);
@@ -156,13 +180,136 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
         type: 'join_room',
         version: WS_PROTOCOL_VERSION,
         roomCode: 'X9K2-P7M4',
+        roomSessionId: challenge.roomSessionId,
         displayName: 'João',
+        joinProof,
       }),
     );
 
     const [guestJoined, hostPeer] = await Promise.all([guestJoinedPromise, hostPeerPromise]);
     expect(guestJoined.type).toBe('room_joined');
     expect(hostPeer.type).toBe('participant_joined');
+  });
+
+  it('emits strict HTTP security headers on responses and enforces anti-CSWSH Origin checks on /ws', async () => {
+    const app = await createServer({
+      runtimeInfo: {
+        runtimeMode: 'normal',
+        tunnelActive: true,
+        tunnelProvider: 'cloudflare',
+        publicOrigin: 'https://pulso-tunnel.trycloudflare.com',
+      },
+    });
+    await app.ready();
+    cleanups.push(() => app.close());
+
+    const res = await app.inject({ method: 'GET', url: '/healthz' });
+    expect(res.statusCode).toBe(200);
+    const csp = String(res.headers['content-security-policy'] ?? '');
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("script-src 'self'");
+    expect(csp).toContain("worker-src 'self' blob:");
+    expect(csp).toContain("connect-src 'self' ws: wss:");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).not.toContain('wasm-unsafe-eval');
+    expect(res.headers['referrer-policy']).toBe('no-referrer');
+    expect(res.headers['x-content-type-options']).toBe('nosniff');
+    expect(res.headers['x-frame-options']).toBe('DENY');
+    expect(res.headers['permissions-policy']).toBe(
+      'camera=(self), microphone=(self), display-capture=(self)',
+    );
+
+    expect(
+      isAllowedWsOrigin(
+        { origin: 'https://evil.example', host: '127.0.0.1:3001' },
+        { runtimeMode: 'normal' },
+      ),
+    ).toBe(false);
+    expect(
+      isAllowedWsOrigin(
+        { origin: 'http://127.0.0.1:3001', host: '127.0.0.1:3001' },
+        { runtimeMode: 'normal' },
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedWsOrigin(
+        { origin: 'https://pulso-tunnel.trycloudflare.com', host: '127.0.0.1:3001' },
+        {
+          runtimeMode: 'normal',
+          tunnelActive: true,
+          publicOrigin: 'https://pulso-tunnel.trycloudflare.com',
+        },
+      ),
+    ).toBe(true);
+
+    // Cross-site Origin on /ws upgrade returns 403 Forbidden
+    await expect(
+      app.injectWS('/ws', {
+        headers: {
+          host: '127.0.0.1:3001',
+          origin: 'https://evil-attacker.example',
+        },
+      }),
+    ).rejects.toThrow(/403/);
+
+    // Matching tunnel publicOrigin is allowed
+    const allowedWs = await app.injectWS('/ws', {
+      headers: {
+        host: '127.0.0.1:3001',
+        origin: 'https://pulso-tunnel.trycloudflare.com',
+      },
+    });
+    cleanups.push(() => allowedWs.close());
+    expect(allowedWs.readyState).toBe(1);
+  });
+
+  it('allows many loopback 127.0.0.1 clients in Tor mode without global IP ban while enforcing pre-auth cap', async () => {
+    const app = await createServer({
+      runtimeInfo: {
+        runtimeMode: 'tor',
+        torStatus: 'ready',
+        onionAddress: `http://${'a'.repeat(56)}.onion`,
+      },
+      securityOptions: {
+        wsConnectMax: 2,
+        maxConcurrentWsPerOrigin: 2,
+        torMaxPreAuthWs: 3,
+      },
+    });
+    await app.ready();
+    cleanups.push(() => app.close());
+
+    // Open 3 unauthenticated sockets from 127.0.0.1 (exceeds normal wsConnectMax=2, allowed in Tor mode up to 3)
+    const ws1 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
+    const ws2 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
+    const ws3 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
+    cleanups.push(() => ws1.close());
+    cleanups.push(() => ws2.close());
+    cleanups.push(() => ws3.close());
+
+    // 4th simultaneous pre-auth socket exceeds torMaxPreAuthWs=3
+    await expect(
+      app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } }),
+    ).rejects.toThrow(/429/);
+
+    // Authenticating ws1 releases a Tor pre-auth slot
+    const authKey = await deriveJoinAuthKey(APP_TEST_SECRET, 'T7R2-M9P4');
+    const joinedP = nextWsMessage(ws1);
+    ws1.send(
+      JSON.stringify({
+        type: 'create_room',
+        version: WS_PROTOCOL_VERSION,
+        roomCode: 'T7R2-M9P4',
+        displayName: 'Host',
+        mode: 'tor',
+        joinAuthKey: authKey,
+      }),
+    );
+    expect((await joinedP).type).toBe('room_joined');
+
+    const ws4 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
+    cleanups.push(() => ws4.close());
+    expect(ws4.readyState).toBe(1);
   });
 
   it('prefers process.env.PULSO_STATIC_DIR in resolveDefaultStaticDir()', () => {
@@ -468,6 +615,7 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
       pingCount += 1;
     });
 
+    const heartbeatAuthKey = await deriveJoinAuthKey(APP_TEST_SECRET, 'H7B2-K9P4');
     hostWs.send(
       JSON.stringify({
         type: 'create_room',
@@ -475,6 +623,7 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
         roomCode: 'H7B2-K9P4',
         displayName: 'Ana',
         mode: 'normal',
+        joinAuthKey: heartbeatAuthKey,
         inactivityDurationMs: 60_000,
       }),
     );

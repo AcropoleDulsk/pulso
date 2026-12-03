@@ -1,7 +1,14 @@
 import {
+  computeJoinProof,
+  resolveJoinAuthKey,
+} from '../../shared/joinAuth';
+import {
+  E2EE_SUITE_V2,
   WS_PROTOCOL_VERSION,
+  parseServerWsMessage,
   type ClientWsMessage,
-  type ServerWsMessage,
+  type E2eeSuite,
+  type PublicKeyJwk,
   type WireEncryptedEnvelope,
 } from '../../shared/protocol';
 import { formatRoomCode, isValidRoomCode } from '../domain/roomCode';
@@ -10,7 +17,12 @@ import type {
   EncryptedEnvelope,
   TransportEvent,
 } from '../domain/types';
-import type { CreateRoomParams, JoinRoomParams, RoomTransport } from './RoomTransport';
+import type {
+  CreateRoomParams,
+  JoinRoomParams,
+  RoomTransport,
+  SendKeyExchangeOptions,
+} from './RoomTransport';
 
 const WS_READY_STATE_CONNECTING = 0;
 const WS_READY_STATE_OPEN = 1;
@@ -44,6 +56,12 @@ export interface WebSocketTransportOptions {
   reconnectBackoffMaxMs?: number;
 }
 
+interface PendingJoinAuth {
+  roomCode: string;
+  displayName: string;
+  joinAuthKey: string;
+}
+
 function defaultWebSocketFactory(url: string): WebSocketLike {
   return new globalThis.WebSocket(url) as unknown as WebSocketLike;
 }
@@ -69,9 +87,23 @@ function toWireEnvelope(envelope: EncryptedEnvelope): WireEncryptedEnvelope {
   };
 }
 
+function toPublicKeyJwk(jwk: JsonWebKey): PublicKeyJwk {
+  return {
+    kty: jwk.kty,
+    crv: jwk.crv,
+    x: jwk.x,
+    y: jwk.y,
+    ...(jwk.ext !== undefined ? { ext: jwk.ext } : {}),
+    ...(jwk.key_ops !== undefined ? { key_ops: jwk.key_ops } : {}),
+    ...(jwk.alg !== undefined ? { alg: jwk.alg } : {}),
+    ...(jwk.use !== undefined ? { use: jwk.use } : {}),
+  };
+}
+
 /**
  * Same-origin WebSocket RoomTransport adapter.
- * Holds any sessionToken strictly in RAM and handles React StrictMode cleanups safely.
+ * Holds any sessionToken strictly in RAM, completes server-blind challenge-response join,
+ * and handles React StrictMode cleanups safely.
  */
 export class WebSocketTransport implements RoomTransport {
   private readonly configuredUrl?: string;
@@ -86,6 +118,7 @@ export class WebSocketTransport implements RoomTransport {
   private inRoom = false;
   private connectGen = 0;
   private pendingJoinResolve: (() => void) | null = null;
+  private pendingJoinAuth: PendingJoinAuth | null = null;
   private disposed = false;
 
   // Ephemeral session credentials held strictly in RAM for 30s silent reconnect
@@ -146,6 +179,7 @@ export class WebSocketTransport implements RoomTransport {
   private clearSessionCredentials(): void {
     this.activeRoomCode = null;
     this.sessionToken = null;
+    this.pendingJoinAuth = null;
   }
 
   private closeCurrentSocket(): void {
@@ -325,7 +359,7 @@ export class WebSocketTransport implements RoomTransport {
 
       const onMessage = (event: WebSocketMessageEventLike) => {
         if (this.connectGen !== gen || this.socket !== ws) return;
-        this.handleRawServerMessage(event.data);
+        this.handleRawServerMessage(event.data, gen);
       };
 
       const onClose = () => {
@@ -348,19 +382,57 @@ export class WebSocketTransport implements RoomTransport {
     });
   }
 
-  private handleRawServerMessage(rawData: unknown): void {
+  private handleRawServerMessage(rawData: unknown, gen: number): void {
     if (typeof rawData !== 'string') return;
 
-    let msg: ServerWsMessage;
+    let rawParsed: unknown;
     try {
-      msg = JSON.parse(rawData) as ServerWsMessage;
+      rawParsed = JSON.parse(rawData);
     } catch {
       return;
     }
 
+    const msg = parseServerWsMessage(rawParsed);
+    if (!msg) return;
+
     switch (msg.type) {
+      case 'join_challenge': {
+        const auth = this.pendingJoinAuth;
+        if (!auth || auth.roomCode !== msg.roomCode) {
+          return;
+        }
+        this.pendingJoinAuth = null;
+        void computeJoinProof(auth.joinAuthKey, {
+          roomCode: msg.roomCode,
+          roomSessionId: msg.roomSessionId,
+          challengeNonce: msg.challengeNonce,
+        })
+          .then((joinProof) => {
+            if (this.disposed || this.connectGen !== gen) {
+              return;
+            }
+            this.sendClientMessage({
+              type: 'join_room',
+              version: WS_PROTOCOL_VERSION,
+              roomCode: msg.roomCode,
+              roomSessionId: msg.roomSessionId,
+              displayName: auth.displayName,
+              joinProof,
+            });
+          })
+          .catch(() => {
+            if (this.disposed || this.connectGen !== gen) {
+              return;
+            }
+            this.closeCurrentSocket();
+            this.settlePendingJoin();
+            this.emit({ type: 'room_error', code: 'invalid_invite' });
+          });
+        break;
+      }
       case 'room_joined': {
         this.inRoom = true;
+        this.pendingJoinAuth = null;
         this.activeRoomCode = msg.roomCode;
         this.sessionToken = msg.sessionToken ?? null;
         this.clearReconnectState();
@@ -368,6 +440,7 @@ export class WebSocketTransport implements RoomTransport {
         this.emit({
           type: 'room_joined',
           roomCode: msg.roomCode,
+          roomSessionId: msg.roomSessionId,
           participant: msg.participant,
           participants: msg.participants,
           mode: msg.mode,
@@ -380,11 +453,13 @@ export class WebSocketTransport implements RoomTransport {
       case 'reconnected': {
         this.inRoom = true;
         this.activeRoomCode = msg.roomCode;
+        this.sessionToken = msg.sessionToken;
         this.clearReconnectState();
         this.settlePendingJoin();
         this.emit({
           type: 'reconnected',
           roomCode: msg.roomCode,
+          roomSessionId: msg.roomSessionId,
           participant: msg.participant,
           participants: msg.participants,
           mode: msg.mode,
@@ -436,8 +511,53 @@ export class WebSocketTransport implements RoomTransport {
         this.emit({
           type: 'key_exchange',
           senderId: msg.senderId,
+          suite: msg.suite,
           publicKeyJwk: msg.publicKeyJwk,
-          hasSecret: msg.hasSecret,
+          ...(msg.mlkemEncapsulationKey
+            ? { mlkemEncapsulationKey: msg.mlkemEncapsulationKey }
+            : {}),
+          ...(msg.mlkemCiphertext ? { mlkemCiphertext: msg.mlkemCiphertext } : {}),
+        });
+        break;
+      }
+      case 'key_confirm': {
+        this.emit({
+          type: 'key_confirm',
+          senderId: msg.senderId,
+          epoch: msg.epoch,
+          macTag: msg.macTag,
+        });
+        break;
+      }
+      case 'sas_confirm': {
+        this.emit({
+          type: 'sas_confirm',
+          senderId: msg.senderId,
+          macTag: msg.macTag,
+        });
+        break;
+      }
+      case 'sas_reject': {
+        this.emit({
+          type: 'sas_reject',
+          senderId: msg.senderId,
+          ...(msg.macTag !== undefined ? { macTag: msg.macTag } : {}),
+        });
+        break;
+      }
+      case 'rekey_exchange': {
+        this.emit({
+          type: 'rekey_exchange',
+          senderId: msg.senderId,
+          suite: msg.suite,
+          epoch: msg.epoch,
+          rekeyNonce: msg.rekeyNonce,
+          publicKeyJwk: msg.publicKeyJwk,
+          ...(msg.mlkemEncapsulationKey
+            ? { mlkemEncapsulationKey: msg.mlkemEncapsulationKey }
+            : {}),
+          ...(msg.mlkemCiphertext ? { mlkemCiphertext: msg.mlkemCiphertext } : {}),
+          authTag: msg.authTag,
         });
         break;
       }
@@ -477,6 +597,7 @@ export class WebSocketTransport implements RoomTransport {
           msg.code === 'room_not_found' ||
           msg.code === 'room_expired' ||
           msg.code === 'invalid_code' ||
+          msg.code === 'invalid_invite' ||
           msg.code === 'room_full';
 
         if (!this.inRoom) {
@@ -509,6 +630,19 @@ export class WebSocketTransport implements RoomTransport {
       return;
     }
 
+    const genAtStart = this.connectGen;
+    const formattedCode = formatRoomCode(params.roomCode);
+    const joinAuthKey = await resolveJoinAuthKey({
+      roomCode: formattedCode,
+      secretKey: params.secretKey,
+      joinAuthKey: params.joinAuthKey,
+    });
+    if (this.disposed || this.connectGen !== genAtStart) return;
+    if (!joinAuthKey) {
+      this.emit({ type: 'room_error', code: 'invalid_invite' });
+      return;
+    }
+
     this.explicitLeave = false;
     this.clearReconnectState();
     this.clearSessionCredentials();
@@ -517,9 +651,10 @@ export class WebSocketTransport implements RoomTransport {
       {
         type: 'create_room',
         version: WS_PROTOCOL_VERSION,
-        roomCode: formatRoomCode(params.roomCode),
+        roomCode: formattedCode,
         displayName: params.displayName,
         mode: params.mode,
+        joinAuthKey,
         ...(params.onionAddress ? { onionAddress: params.onionAddress } : {}),
         ...(params.inactivityDurationMs !== undefined
           ? { inactivityDurationMs: params.inactivityDurationMs }
@@ -536,16 +671,33 @@ export class WebSocketTransport implements RoomTransport {
       return;
     }
 
+    const genAtStart = this.connectGen;
+    const formattedCode = formatRoomCode(params.roomCode);
+    const joinAuthKey = await resolveJoinAuthKey({
+      roomCode: formattedCode,
+      secretKey: params.secretKey,
+      joinAuthKey: params.joinAuthKey,
+    });
+    if (this.disposed || this.connectGen !== genAtStart) return;
+    if (!joinAuthKey) {
+      this.emit({ type: 'room_error', code: 'invalid_invite' });
+      return;
+    }
+
     this.explicitLeave = false;
     this.clearReconnectState();
     this.clearSessionCredentials();
+    this.pendingJoinAuth = {
+      roomCode: formattedCode,
+      displayName: params.displayName,
+      joinAuthKey,
+    };
 
     await this.openSocketAndSend(
       {
-        type: 'join_room',
+        type: 'join_init',
         version: WS_PROTOCOL_VERSION,
-        roomCode: formatRoomCode(params.roomCode),
-        displayName: params.displayName,
+        roomCode: formattedCode,
       },
       true,
     );
@@ -578,14 +730,71 @@ export class WebSocketTransport implements RoomTransport {
 
   async sendKeyExchange(
     publicKeyJwk: JsonWebKey,
-    options?: { hasSecret?: boolean },
+    options?: SendKeyExchangeOptions,
   ): Promise<void> {
     if (this.disposed || !this.inRoom) return;
     this.sendClientMessage({
       type: 'key_exchange',
       version: WS_PROTOCOL_VERSION,
-      publicKeyJwk,
-      ...(options?.hasSecret !== undefined ? { hasSecret: options.hasSecret } : {}),
+      suite: options?.suite ?? E2EE_SUITE_V2,
+      publicKeyJwk: toPublicKeyJwk(publicKeyJwk),
+      ...(options?.mlkemEncapsulationKey
+        ? { mlkemEncapsulationKey: options.mlkemEncapsulationKey }
+        : {}),
+      ...(options?.mlkemCiphertext ? { mlkemCiphertext: options.mlkemCiphertext } : {}),
+    });
+  }
+
+  async sendKeyConfirm(params: { epoch: number; macTag: string }): Promise<void> {
+    if (this.disposed || !this.inRoom) return;
+    this.sendClientMessage({
+      type: 'key_confirm',
+      version: WS_PROTOCOL_VERSION,
+      epoch: params.epoch,
+      macTag: params.macTag,
+    });
+  }
+
+  async sendSasConfirm(params: { macTag: string }): Promise<void> {
+    if (this.disposed || !this.inRoom) return;
+    this.sendClientMessage({
+      type: 'sas_confirm',
+      version: WS_PROTOCOL_VERSION,
+      macTag: params.macTag,
+    });
+  }
+
+  async sendSasReject(params?: { macTag?: string }): Promise<void> {
+    if (this.disposed || !this.inRoom) return;
+    this.sendClientMessage({
+      type: 'sas_reject',
+      version: WS_PROTOCOL_VERSION,
+      ...(params?.macTag !== undefined ? { macTag: params.macTag } : {}),
+    });
+  }
+
+  async sendRekeyExchange(params: {
+    suite?: E2eeSuite;
+    epoch: number;
+    rekeyNonce: string;
+    publicKeyJwk: JsonWebKey;
+    mlkemEncapsulationKey?: string;
+    mlkemCiphertext?: string;
+    authTag: string;
+  }): Promise<void> {
+    if (this.disposed || !this.inRoom) return;
+    this.sendClientMessage({
+      type: 'rekey_exchange',
+      version: WS_PROTOCOL_VERSION,
+      suite: params.suite ?? E2EE_SUITE_V2,
+      epoch: params.epoch,
+      rekeyNonce: params.rekeyNonce,
+      publicKeyJwk: toPublicKeyJwk(params.publicKeyJwk),
+      ...(params.mlkemEncapsulationKey
+        ? { mlkemEncapsulationKey: params.mlkemEncapsulationKey }
+        : {}),
+      ...(params.mlkemCiphertext ? { mlkemCiphertext: params.mlkemCiphertext } : {}),
+      authTag: params.authTag,
     });
   }
 

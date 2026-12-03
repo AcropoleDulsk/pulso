@@ -5,12 +5,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
 import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
 import { resolveDefaultStaticDir } from './app';
 import { parseSidecarArgs, startSidecar, type SidecarEvent } from './sidecar';
 import type { TorControllerOptions, TorControllerState } from './tor/torController';
 import type { TorControllerLike } from './torLauncher';
 import type { TunnelAdapter, TunnelStartOptions, TunnelState } from './tunnel/tunnelAdapter';
+
+const SIDECAR_TEST_SECRET = encodeBase64Url(new Uint8Array(32).fill(0x51));
 
 function parseNdjson(chunks: string[]): SidecarEvent[] {
   return chunks
@@ -227,6 +230,7 @@ describe('server/sidecar', () => {
     cleanups.push(() => {
       if (ws.readyState === 0 || ws.readyState === 1) ws.close();
     });
+    const joinAuthKey = await deriveJoinAuthKey(SIDECAR_TEST_SECRET, 'M4N8-K2P7');
     const joinedP = nextServerMessage(ws);
     ws.send(
       JSON.stringify({
@@ -235,6 +239,7 @@ describe('server/sidecar', () => {
         roomCode: 'M4N8-K2P7',
         displayName: 'Host',
         mode: 'normal',
+        joinAuthKey,
       }),
     );
     const joined = await joinedP;
@@ -346,5 +351,47 @@ describe('server/sidecar', () => {
         stderr,
       }),
     ).rejects.toThrow(/Expected JSON configuration on stdin/i);
+  });
+
+  it('redacts sensitive network IPs in local mode tunnel_error events and stderr warnings', async () => {
+    const emptyStaticDir = makeTempDir('pulso-sidecar-empty-');
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
+    stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
+
+    class FailingTunnelAdapter extends EventEmitter implements TunnelAdapter {
+      readonly provider = 'cloudflare' as const;
+      getState(): TunnelState {
+        return { provider: 'cloudflare', status: 'error' };
+      }
+      async start(): Promise<string> {
+        throw new Error('Dial failed to upstream 203.0.113.88:7844');
+      }
+      async stop(): Promise<void> {}
+    }
+
+    const handle = await startSidecar({
+      mode: 'local',
+      port: 0,
+      staticDir: emptyStaticDir,
+      tunnel: true,
+      waitForReady: true,
+      stdin,
+      stdout,
+      stderr,
+      createTunnelAdapter: () => new FailingTunnelAdapter(),
+    });
+    cleanups.push(() => handle.stop());
+
+    const events = parseNdjson(stdoutChunks);
+    const tunnelErr = events.find((e) => e.event === 'tunnel_error');
+    expect(tunnelErr).toBeDefined();
+    expect(JSON.stringify(tunnelErr)).not.toContain('203.0.113.88');
+    expect(JSON.stringify(tunnelErr)).toContain('[REDACTED_IP]');
+    expect(stderrChunks.join('')).toContain('Warning:');
   });
 });

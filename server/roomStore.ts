@@ -1,4 +1,15 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import {
+  CHALLENGE_NONCE_BYTES,
+  JOIN_AUTH_KEY_BYTES,
+  JOIN_PROOF_BYTES,
+  ROOM_SESSION_ID_BYTES,
+  SESSION_TOKEN_BYTES,
+  buildJoinProofInput,
+  decodeBase64UrlStrict,
+  isValidBase64UrlBytes,
+} from '../shared/joinAuth';
+import { normalizeOnionAddress } from '../shared/onionAddress';
 import {
   WS_PROTOCOL_VERSION,
   type ClientWsMessage,
@@ -19,6 +30,8 @@ import { DEFAULT_MAX_ROOMS, type SecurityManager } from './security';
 export const DEFAULT_INACTIVITY_MS = 60 * 60 * 1000;
 export const DEFAULT_HARD_TTL_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_GRACE_WINDOW_MS = 30 * 1000;
+export const DEFAULT_JOIN_CHALLENGE_TTL_MS = 15 * 1000;
+export const DEFAULT_NOTIFY_ACTIVITY_DEBOUNCE_MS = 5 * 1000;
 const MAX_DISPLAY_NAME_LENGTH = 48;
 
 export interface RoomStoreOptions {
@@ -26,6 +39,8 @@ export interface RoomStoreOptions {
   inactivityDurationMs?: number;
   hardTtlMs?: number;
   graceWindowMs?: number;
+  joinChallengeTtlMs?: number;
+  notifyActivityDebounceMs?: number;
   maxRooms?: number;
   security?: SecurityManager;
   getRuntimeInfo?: () => RuntimeInfo;
@@ -35,28 +50,41 @@ export interface RoomStoreOptions {
 
 export interface ClientSession {
   send(message: ServerWsMessage): void;
-  close?: () => void;
+  close?: (code?: number, reason?: string) => void;
   originHash?: string;
+  previousOriginHash?: string;
+  onAuthenticated?: () => void;
+  onAuthFailure?: () => void;
 }
 
 interface RoomMember {
   session: ClientSession | null;
   participant: Participant;
-  sessionToken: string;
+  sessionToken: string | null;
   graceTimer: TimerHandle | null;
 }
 
 interface RoomRecord {
   roomCode: string;
+  roomSessionId: string;
+  joinAuthKeyBytes: Buffer;
   mode: RoomMode;
   onionAddress?: string;
   createdAt: number;
   hardExpiresAt: number;
   inactivityDurationMs: number;
   expiresAt: number;
+  lastNotifyActivityAt: number;
   expiryTimer: TimerHandle | null;
   host: RoomMember;
   guest: RoomMember | null;
+}
+
+interface PendingJoinChallenge {
+  roomCode: string;
+  roomSessionId: string;
+  challengeNonce: string;
+  expiresAt: number;
 }
 
 interface Membership {
@@ -89,7 +117,11 @@ function sanitizeDisplayName(raw: string, fallback: string): string {
 }
 
 function createSessionToken(): string {
-  return randomBytes(24).toString('base64url');
+  return randomBytes(SESSION_TOKEN_BYTES).toString('base64url');
+}
+
+function createRoomSessionId(): string {
+  return randomBytes(ROOM_SESSION_ID_BYTES).toString('base64url');
 }
 
 function buildParticipantsList(room: RoomRecord): Participant[] {
@@ -102,13 +134,15 @@ function buildParticipantsList(room: RoomRecord): Participant[] {
 
 /**
  * Ephemeral in-RAM 1:1 room coordinator.
- * Never persists rooms, participants, or envelopes outside process memory.
+ * Never persists rooms, participants, keys, or envelopes outside process memory.
  */
 export class RoomStore {
   private readonly clock: Clock;
   private readonly defaultInactivityMs: number;
   private readonly hardTtlMs: number;
   private readonly graceWindowMs: number;
+  private readonly joinChallengeTtlMs: number;
+  private readonly notifyActivityDebounceMs: number;
   private readonly maxRooms: number;
   private readonly security?: SecurityManager;
   private readonly getRuntimeInfo?: () => RuntimeInfo;
@@ -116,6 +150,7 @@ export class RoomStore {
   private readonly onAllRoomsClosed?: () => void;
   private readonly rooms = new Map<string, RoomRecord>();
   private readonly memberships = new Map<ClientSession, Membership>();
+  private readonly pendingJoinChallenges = new WeakMap<ClientSession, PendingJoinChallenge>();
 
   constructor(
     clockOrOptions: Clock | RoomStoreOptions = systemClock,
@@ -140,6 +175,14 @@ export class RoomStore {
       resolvedOptions.graceWindowMs,
       resolveEnvPositiveMs('PULSO_GRACE_WINDOW_MS', DEFAULT_GRACE_WINDOW_MS),
     );
+    this.joinChallengeTtlMs = resolveOptionMs(
+      resolvedOptions.joinChallengeTtlMs,
+      DEFAULT_JOIN_CHALLENGE_TTL_MS,
+    );
+    this.notifyActivityDebounceMs = resolveOptionMs(
+      resolvedOptions.notifyActivityDebounceMs,
+      DEFAULT_NOTIFY_ACTIVITY_DEBOUNCE_MS,
+    );
     this.maxRooms = resolveOptionMs(
       resolvedOptions.maxRooms,
       resolveEnvPositiveMs('PULSO_MAX_ROOMS', DEFAULT_MAX_ROOMS),
@@ -154,6 +197,7 @@ export class RoomStore {
   handleMessage(client: ClientSession, message: ClientWsMessage): void {
     if (!message || typeof message !== 'object') return;
     if (message.version !== WS_PROTOCOL_VERSION) {
+      client.onAuthFailure?.();
       client.send({
         type: 'room_error',
         version: WS_PROTOCOL_VERSION,
@@ -167,6 +211,9 @@ export class RoomStore {
       case 'create_room':
         this.createRoom(client, message);
         break;
+      case 'join_init':
+        this.joinInit(client, message);
+        break;
       case 'join_room':
         this.joinRoom(client, message);
         break;
@@ -177,6 +224,10 @@ export class RoomStore {
         this.handleExplicitLeave(client);
         break;
       case 'key_exchange':
+      case 'key_confirm':
+      case 'sas_confirm':
+      case 'sas_reject':
+      case 'rekey_exchange':
       case 'encrypted_message':
       case 'typing':
       case 'call_signal':
@@ -187,6 +238,7 @@ export class RoomStore {
   }
 
   handleExplicitLeave(client: ClientSession): void {
+    this.pendingJoinChallenges.delete(client);
     const membership = this.memberships.get(client);
     if (!membership) return;
     this.memberships.delete(client);
@@ -201,6 +253,8 @@ export class RoomStore {
 
     if (room.guest?.session === client) {
       this.clearGraceTimer(room.guest);
+      room.guest.sessionToken = null;
+      room.guest.session = null;
       room.guest = null;
       room.host.session?.send({
         type: 'participant_left',
@@ -212,6 +266,7 @@ export class RoomStore {
   }
 
   handleDisconnect(client: ClientSession): void {
+    this.pendingJoinChallenges.delete(client);
     const membership = this.memberships.get(client);
     if (!membership) return;
     this.memberships.delete(client);
@@ -234,25 +289,71 @@ export class RoomStore {
     });
   }
 
+  private isTorRuntime(): boolean {
+    return this.getRuntimeInfo?.().runtimeMode === 'tor';
+  }
+
   private createRoom(
     client: ClientSession,
     msg: Extract<ClientWsMessage, { type: 'create_room' }>,
   ): void {
-    if (this.security && client.originHash && !this.security.allowCreateRoom(client.originHash)) {
+    if (
+      !this.isTorRuntime() &&
+      this.security &&
+      client.originHash &&
+      !this.security.allowCreateRoom(client.originHash, client.previousOriginHash)
+    ) {
       this.sendError(client, 'rate_limited');
       return;
     }
 
     if (!isValidRoomCode(msg.roomCode)) {
+      client.onAuthFailure?.();
       this.sendError(client, 'invalid_code');
       return;
+    }
+
+    const decodedAuthKey = decodeBase64UrlStrict(msg.joinAuthKey, JOIN_AUTH_KEY_BYTES);
+    if (!decodedAuthKey) {
+      client.onAuthFailure?.();
+      this.sendError(client, 'invalid_invite');
+      return;
+    }
+
+    const runtimeInfo = this.getRuntimeInfo?.();
+    const mode: RoomMode =
+      runtimeInfo?.runtimeMode === 'tor'
+        ? 'tor'
+        : msg.mode === 'tor'
+          ? 'tor'
+          : 'normal';
+
+    let validatedOnion: string | undefined;
+    if (msg.onionAddress !== undefined) {
+      if (mode !== 'tor') {
+        decodedAuthKey.fill(0);
+        client.onAuthFailure?.();
+        this.sendError(client, 'transport_error');
+        return;
+      }
+      const normalized = normalizeOnionAddress(msg.onionAddress);
+      if (!normalized) {
+        decodedAuthKey.fill(0);
+        client.onAuthFailure?.();
+        this.sendError(client, 'transport_error');
+        return;
+      }
+      validatedOnion = normalized;
     }
 
     const code = formatRoomCode(msg.roomCode);
     const existing = this.rooms.get(code);
     if (existing) {
       if (this.clock.now() < existing.expiresAt) {
-        this.sendError(client, 'transport_error', 'Room code already active');
+        decodedAuthKey.fill(0);
+        client.onAuthFailure?.();
+        // Generic error without revealing collision oracle
+        this.sendError(client, 'transport_error');
         return;
       }
       this.purgeRoom(existing);
@@ -263,18 +364,12 @@ export class RoomStore {
     if (this.rooms.size >= this.maxRooms) {
       this.pruneExpiredRooms();
       if (this.rooms.size >= this.maxRooms) {
+        decodedAuthKey.fill(0);
         this.sendError(client, 'server_at_capacity');
         return;
       }
     }
 
-    const runtimeInfo = this.getRuntimeInfo?.();
-    const mode: RoomMode =
-      runtimeInfo?.runtimeMode === 'tor'
-        ? 'tor'
-        : msg.mode === 'tor'
-          ? 'tor'
-          : 'normal';
     const requestedDurationMs = resolveOptionMs(
       msg.inactivityDurationMs,
       this.defaultInactivityMs,
@@ -290,15 +385,26 @@ export class RoomStore {
       online: true,
     };
     const sessionToken = createSessionToken();
+    const roomSessionId = createRoomSessionId();
+    const joinAuthKeyBytes = Buffer.from(decodedAuthKey);
+    decodedAuthKey.fill(0);
+
+    const runtimeOnion =
+      mode === 'tor' && runtimeInfo?.onionAddress
+        ? (normalizeOnionAddress(runtimeInfo.onionAddress) ?? undefined)
+        : undefined;
 
     const room: RoomRecord = {
       roomCode: code,
+      roomSessionId,
+      joinAuthKeyBytes,
       mode,
-      onionAddress: mode === 'tor' ? (msg.onionAddress ?? runtimeInfo?.onionAddress) : undefined,
+      onionAddress: mode === 'tor' ? (validatedOnion ?? runtimeOnion) : undefined,
       createdAt,
       hardExpiresAt,
       inactivityDurationMs: durationMs,
       expiresAt,
+      lastNotifyActivityAt: -Infinity,
       expiryTimer: null,
       host: { session: client, participant, sessionToken, graceTimer: null },
       guest: null,
@@ -311,6 +417,7 @@ export class RoomStore {
       role: 'host',
     });
     this.scheduleRoomExpiry(room);
+    client.onAuthenticated?.();
 
     this.emitRoomJoinedOrReconnected(
       client,
@@ -330,20 +437,27 @@ export class RoomStore {
 
     if (!isValidRoomCode(rawCode)) {
       this.recordFailedJoin(client);
+      client.onAuthFailure?.();
       this.sendError(client, 'invalid_code');
       return null;
     }
 
     const code = formatRoomCode(rawCode);
+    if (this.security?.isRoomFailedJoinRateLimited(code)) {
+      this.sendError(client, 'rate_limited');
+      return null;
+    }
+
     const room = this.rooms.get(code);
     if (!room) {
-      this.recordFailedJoin(client);
+      this.recordFailedJoin(client, code);
+      client.onAuthFailure?.();
       this.sendError(client, 'room_not_found');
       return null;
     }
 
     if (this.clock.now() >= room.expiresAt) {
-      this.recordFailedJoin(client);
+      this.recordFailedJoin(client, code);
       this.purgeRoom(room, this.resolveExpiryReason(room));
       this.sendError(client, 'room_expired');
       return null;
@@ -358,28 +472,30 @@ export class RoomStore {
     room: RoomRecord,
     participant: Participant,
     participants: Participant[],
-    sessionToken?: string,
+    sessionToken: string,
   ): void {
     const payload = {
       version: WS_PROTOCOL_VERSION,
       roomCode: room.roomCode,
+      roomSessionId: room.roomSessionId,
       participant,
       participants,
       mode: room.mode,
-      onionAddress: room.onionAddress,
+      ...(room.onionAddress ? { onionAddress: room.onionAddress } : {}),
       expiresAt: room.expiresAt,
+      sessionToken,
       ...(room.mode === 'normal' ? { iceServers: this.iceServersProvider() } : {}),
     };
     if (type === 'room_joined') {
-      client.send({ type: 'room_joined', ...payload, sessionToken });
+      client.send({ type: 'room_joined', ...payload });
       return;
     }
     client.send({ type: 'reconnected', ...payload });
   }
 
-  private joinRoom(
+  private joinInit(
     client: ClientSession,
-    msg: Extract<ClientWsMessage, { type: 'join_room' }>,
+    msg: Extract<ClientWsMessage, { type: 'join_init' }>,
   ): void {
     const room = this.resolveExistingRoom(client, msg.roomCode);
     if (!room) return;
@@ -387,6 +503,77 @@ export class RoomStore {
     if (room.guest !== null) {
       // Strict 1:1 limit: reject without exposing room state or notifying participants
       this.sendError(client, 'room_full');
+      return;
+    }
+
+    const challengeNonce = randomBytes(CHALLENGE_NONCE_BYTES).toString('base64url');
+    const expiresAt = this.clock.now() + this.joinChallengeTtlMs;
+
+    this.pendingJoinChallenges.set(client, {
+      roomCode: room.roomCode,
+      roomSessionId: room.roomSessionId,
+      challengeNonce,
+      expiresAt,
+    });
+
+    client.send({
+      type: 'join_challenge',
+      version: WS_PROTOCOL_VERSION,
+      roomCode: room.roomCode,
+      roomSessionId: room.roomSessionId,
+      challengeNonce,
+      expiresAt,
+    });
+  }
+
+  private verifyJoinProof(
+    room: RoomRecord,
+    challenge: PendingJoinChallenge | undefined,
+    msg: Extract<ClientWsMessage, { type: 'join_room' }>,
+  ): boolean {
+    if (!challenge) return false;
+    if (this.clock.now() > challenge.expiresAt) return false;
+    if (challenge.roomCode !== room.roomCode) return false;
+    if (challenge.roomSessionId !== room.roomSessionId) return false;
+    if (msg.roomSessionId !== room.roomSessionId) return false;
+
+    const proofBytes = decodeBase64UrlStrict(msg.joinProof, JOIN_PROOF_BYTES);
+    if (!proofBytes) return false;
+
+    const proofBuf = Buffer.from(proofBytes);
+    const expected = createHmac('sha256', room.joinAuthKeyBytes)
+      .update(buildJoinProofInput(room.roomCode, room.roomSessionId, challenge.challengeNonce), 'utf8')
+      .digest();
+
+    try {
+      return proofBuf.length === expected.length && timingSafeEqual(proofBuf, expected);
+    } finally {
+      proofBytes.fill(0);
+      proofBuf.fill(0);
+      expected.fill(0);
+    }
+  }
+
+  private joinRoom(
+    client: ClientSession,
+    msg: Extract<ClientWsMessage, { type: 'join_room' }>,
+  ): void {
+    const challenge = this.pendingJoinChallenges.get(client);
+    // Single-use challenge: consume immediately regardless of outcome
+    this.pendingJoinChallenges.delete(client);
+
+    const room = this.resolveExistingRoom(client, msg.roomCode);
+    if (!room) return;
+
+    if (room.guest !== null) {
+      this.sendError(client, 'room_full');
+      return;
+    }
+
+    if (!this.verifyJoinProof(room, challenge, msg)) {
+      this.recordFailedJoin(client, room.roomCode);
+      client.onAuthFailure?.();
+      this.sendError(client, 'invalid_invite');
       return;
     }
 
@@ -409,6 +596,7 @@ export class RoomStore {
       participantId: guestParticipant.id,
       role: 'guest',
     });
+    client.onAuthenticated?.();
 
     const participants = buildParticipantsList(room);
     this.emitRoomJoinedOrReconnected(
@@ -441,8 +629,9 @@ export class RoomStore {
     const room = this.resolveExistingRoom(client, msg.roomCode);
     if (!room) return;
 
-    if (typeof msg.sessionToken !== 'string' || !msg.sessionToken) {
-      this.recordFailedJoin(client);
+    if (!isValidBase64UrlBytes(msg.sessionToken, SESSION_TOKEN_BYTES)) {
+      this.recordFailedJoin(client, room.roomCode);
+      client.onAuthFailure?.();
       this.sendError(client, 'room_not_found');
       return;
     }
@@ -450,29 +639,40 @@ export class RoomStore {
     let role: ParticipantRole | null = null;
     let member: RoomMember | null = null;
 
-    if (tokensEqual(msg.sessionToken, room.host.sessionToken)) {
+    if (room.host.sessionToken && tokensEqual(msg.sessionToken, room.host.sessionToken)) {
       role = 'host';
       member = room.host;
-    } else if (room.guest && tokensEqual(msg.sessionToken, room.guest.sessionToken)) {
+    } else if (
+      room.guest?.sessionToken &&
+      tokensEqual(msg.sessionToken, room.guest.sessionToken)
+    ) {
       role = 'guest';
       member = room.guest;
     }
 
     if (!role || !member) {
-      this.recordFailedJoin(client);
+      this.recordFailedJoin(client, room.roomCode);
+      client.onAuthFailure?.();
       this.sendError(client, 'room_not_found');
       return;
     }
 
-    if (member.session && member.session !== client) {
-      const previousSession = member.session;
+    // Rotate single-use token atomically before closing previous socket or emitting response
+    const nextSessionToken = createSessionToken();
+    member.sessionToken = nextSessionToken;
+
+    // Detach previousSession from memberships BEFORE close() so its close handler never
+    // triggers handleDisconnect / grace timer on the newly attached session.
+    const previousSession =
+      member.session && member.session !== client ? member.session : null;
+    if (previousSession) {
       this.memberships.delete(previousSession);
-      previousSession.close?.();
     }
 
     this.clearGraceTimer(member);
     member.session = client;
     member.participant.online = true;
+    this.pendingJoinChallenges.delete(client);
 
     this.memberships.set(client, {
       roomCode: room.roomCode,
@@ -480,8 +680,18 @@ export class RoomStore {
       role,
     });
 
+    previousSession?.close?.(1000, 'Replaced by reconnection');
+    client.onAuthenticated?.();
+
     const participants = buildParticipantsList(room);
-    this.emitRoomJoinedOrReconnected(client, 'reconnected', room, member.participant, participants);
+    this.emitRoomJoinedOrReconnected(
+      client,
+      'reconnected',
+      room,
+      member.participant,
+      participants,
+      nextSessionToken,
+    );
 
     const peer = role === 'host' ? room.guest : room.host;
     peer?.session?.send({
@@ -492,6 +702,16 @@ export class RoomStore {
     });
   }
 
+  private hasValidMlkemRoleField(
+    role: ParticipantRole,
+    msg: { mlkemEncapsulationKey?: string; mlkemCiphertext?: string },
+  ): boolean {
+    if (role === 'host') {
+      return msg.mlkemEncapsulationKey !== undefined && msg.mlkemCiphertext === undefined;
+    }
+    return msg.mlkemCiphertext !== undefined && msg.mlkemEncapsulationKey === undefined;
+  }
+
   private handleRoomTraffic(
     client: ClientSession,
     msg: Extract<
@@ -499,6 +719,10 @@ export class RoomStore {
       {
         type:
           | 'key_exchange'
+          | 'key_confirm'
+          | 'sas_confirm'
+          | 'sas_reject'
+          | 'rekey_exchange'
           | 'encrypted_message'
           | 'typing'
           | 'call_signal'
@@ -524,12 +748,69 @@ export class RoomStore {
 
     switch (msg.type) {
       case 'key_exchange':
+        if (!this.hasValidMlkemRoleField(membership.role, msg)) {
+          this.sendError(client, 'transport_error', 'Invalid ML-KEM field for participant role');
+          return;
+        }
         peer?.session?.send({
           type: 'key_exchange',
           version: WS_PROTOCOL_VERSION,
           senderId: membership.participantId,
+          suite: msg.suite,
           publicKeyJwk: msg.publicKeyJwk,
-          hasSecret: msg.hasSecret,
+          ...(msg.mlkemEncapsulationKey
+            ? { mlkemEncapsulationKey: msg.mlkemEncapsulationKey }
+            : {}),
+          ...(msg.mlkemCiphertext ? { mlkemCiphertext: msg.mlkemCiphertext } : {}),
+        });
+        break;
+
+      case 'key_confirm':
+        peer?.session?.send({
+          type: 'key_confirm',
+          version: WS_PROTOCOL_VERSION,
+          senderId: membership.participantId,
+          epoch: msg.epoch,
+          macTag: msg.macTag,
+        });
+        break;
+
+      case 'sas_confirm':
+        peer?.session?.send({
+          type: 'sas_confirm',
+          version: WS_PROTOCOL_VERSION,
+          senderId: membership.participantId,
+          macTag: msg.macTag,
+        });
+        break;
+
+      case 'sas_reject':
+        peer?.session?.send({
+          type: 'sas_reject',
+          version: WS_PROTOCOL_VERSION,
+          senderId: membership.participantId,
+          ...(msg.macTag !== undefined ? { macTag: msg.macTag } : {}),
+        });
+        break;
+
+      case 'rekey_exchange':
+        if (!this.hasValidMlkemRoleField(membership.role, msg)) {
+          this.sendError(client, 'transport_error', 'Invalid ML-KEM field for participant role');
+          return;
+        }
+        peer?.session?.send({
+          type: 'rekey_exchange',
+          version: WS_PROTOCOL_VERSION,
+          senderId: membership.participantId,
+          suite: msg.suite,
+          epoch: msg.epoch,
+          rekeyNonce: msg.rekeyNonce,
+          publicKeyJwk: msg.publicKeyJwk,
+          ...(msg.mlkemEncapsulationKey
+            ? { mlkemEncapsulationKey: msg.mlkemEncapsulationKey }
+            : {}),
+          ...(msg.mlkemCiphertext ? { mlkemCiphertext: msg.mlkemCiphertext } : {}),
+          authTag: msg.authTag,
         });
         break;
 
@@ -579,9 +860,15 @@ export class RoomStore {
         this.refreshRoomActivity(room);
         break;
 
-      case 'notify_activity':
+      case 'notify_activity': {
+        const now = this.clock.now();
+        if (now - room.lastNotifyActivityAt < this.notifyActivityDebounceMs) {
+          return;
+        }
+        room.lastNotifyActivityAt = now;
         this.refreshRoomActivity(room);
         break;
+      }
     }
   }
 
@@ -630,6 +917,7 @@ export class RoomStore {
 
     if (room.guest !== member || room.guest.participant.online) return;
     const guestId = member.participant.id;
+    member.sessionToken = null;
     room.guest = null;
 
     if (!room.host.participant.online && room.host.graceTimer === null) {
@@ -690,13 +978,17 @@ export class RoomStore {
       this.clearGraceTimer(room.guest);
     }
 
+    room.joinAuthKeyBytes.fill(0);
     const deleted = this.rooms.delete(room.roomCode);
 
     const members = room.guest ? [room.host, room.guest] : [room.host];
     for (const member of members) {
+      member.sessionToken = null;
       const session = member.session;
+      member.session = null;
       if (!session) continue;
       this.memberships.delete(session);
+      this.pendingJoinChallenges.delete(session);
       if (reason && session !== excludeClient) {
         session.send({
           type: 'room_expired',
@@ -706,6 +998,7 @@ export class RoomStore {
         session.close?.();
       }
     }
+    room.guest = null;
 
     if (deleted && reason && this.rooms.size === 0) {
       this.onAllRoomsClosed?.();
@@ -713,13 +1006,18 @@ export class RoomStore {
   }
 
   private isJoinRateLimited(client: ClientSession): boolean {
-    if (!this.security || !client.originHash) return false;
-    return this.security.isFailedJoinRateLimited(client.originHash);
+    if (!this.security || this.isTorRuntime() || !client.originHash) return false;
+    return this.security.isFailedJoinRateLimited(client.originHash, client.previousOriginHash);
   }
 
-  private recordFailedJoin(client: ClientSession): void {
-    if (!this.security || !client.originHash) return;
-    this.security.recordFailedJoin(client.originHash);
+  private recordFailedJoin(client: ClientSession, roomCode?: string): void {
+    if (!this.security) return;
+    if (!this.isTorRuntime() && client.originHash) {
+      this.security.recordFailedJoin(client.originHash);
+    }
+    if (roomCode) {
+      this.security.recordRoomFailedJoin(roomCode);
+    }
   }
 
   private sendError(

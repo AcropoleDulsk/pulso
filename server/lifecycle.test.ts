@@ -1,9 +1,74 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
-import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
+import { computeJoinProof, deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
+import { E2EE_SUITE_V2, WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
 import { createServer } from './app';
 import { ManualClock } from './clock';
 import { RoomStore, type ClientSession } from './roomStore';
+
+const LIFECYCLE_SECRET = encodeBase64Url(new Uint8Array(32).fill(0x11));
+const LIFECYCLE_JWK_X = encodeBase64Url(new Uint8Array(32).fill(0x22));
+const LIFECYCLE_JWK_Y = encodeBase64Url(new Uint8Array(32).fill(0x33));
+const LIFECYCLE_CT = encodeBase64Url(new Uint8Array(1568).fill(0x44));
+
+async function storeJoinViaChallenge(
+  store: RoomStore,
+  guest: { client: ClientSession; sent: ServerWsMessage[] },
+  roomCode: string,
+  displayName: string,
+  secretKey = LIFECYCLE_SECRET,
+) {
+  store.handleMessage(guest.client, {
+    type: 'join_init',
+    version: WS_PROTOCOL_VERSION,
+    roomCode,
+  });
+  const challenge = guest.sent.at(-1);
+  if (!challenge || challenge.type !== 'join_challenge') return;
+  const authKey = await deriveJoinAuthKey(secretKey, roomCode);
+  const joinProof = await computeJoinProof(authKey, {
+    roomCode: challenge.roomCode,
+    roomSessionId: challenge.roomSessionId,
+    challengeNonce: challenge.challengeNonce,
+  });
+  store.handleMessage(guest.client, {
+    type: 'join_room',
+    version: WS_PROTOCOL_VERSION,
+    roomCode: challenge.roomCode,
+    roomSessionId: challenge.roomSessionId,
+    displayName,
+    joinProof,
+  });
+}
+
+async function wsJoinViaChallenge(
+  ws: { send: (d: string) => void },
+  reader: { next: () => Promise<ServerWsMessage> },
+  roomCode: string,
+  displayName: string,
+  secretKey = LIFECYCLE_SECRET,
+) {
+  ws.send(JSON.stringify({ type: 'join_init', version: WS_PROTOCOL_VERSION, roomCode }));
+  const challenge = await reader.next();
+  if (challenge.type !== 'join_challenge') return challenge;
+  const authKey = await deriveJoinAuthKey(secretKey, roomCode);
+  const joinProof = await computeJoinProof(authKey, {
+    roomCode: challenge.roomCode,
+    roomSessionId: challenge.roomSessionId,
+    challengeNonce: challenge.challengeNonce,
+  });
+  ws.send(
+    JSON.stringify({
+      type: 'join_room',
+      version: WS_PROTOCOL_VERSION,
+      roomCode: challenge.roomCode,
+      roomSessionId: challenge.roomSessionId,
+      displayName,
+      joinProof,
+    }),
+  );
+  return reader.next();
+}
 
 function createFakeClient() {
   const sent: ServerWsMessage[] = [];
@@ -24,13 +89,14 @@ function createFakeClient() {
 }
 
 describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', () => {
-  it('expires room by inactivity after 60m, closes sockets, and purges room from RAM', () => {
+  it('expires room by inactivity after 60m, closes sockets, and purges room from RAM', async () => {
     const start = 1_700_000_000_000;
     const clock = new ManualClock(start);
     const store = new RoomStore(clock);
 
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'X9K2-P7M4');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -38,6 +104,7 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
       roomCode: 'X9K2-P7M4',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
     });
 
     const hostJoined = host.sent[0];
@@ -46,12 +113,7 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
       expiresAt: start + 60 * 60 * 1000,
     });
 
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'X9K2-P7M4',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest, 'X9K2-P7M4', 'João');
 
     // Advance 59m59s -> still active
     clock.advanceBy(60 * 60 * 1000 - 1000);
@@ -76,23 +138,23 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
     // Room is purged from RAM
     const latecomer = createFakeClient();
     store.handleMessage(latecomer.client, {
-      type: 'join_room',
+      type: 'join_init',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
-      displayName: 'Maria',
     });
     expect(latecomer.sent).toEqual([
       { type: 'room_error', version: WS_PROTOCOL_VERSION, code: 'room_not_found' },
     ]);
   });
 
-  it('recalculates expiresAt and broadcasts activity_reset on join_room, encrypted_message, and notify_activity', () => {
+  it('recalculates expiresAt and broadcasts activity_reset on join_room, encrypted_message, and notify_activity', async () => {
     const start = 1_700_000_000_000;
     const clock = new ManualClock(start);
     const store = new RoomStore(clock, { inactivityDurationMs: 60 * 60 * 1000 });
 
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'A7K9-M2P4');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -100,20 +162,16 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
       roomCode: 'A7K9-M2P4',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
     });
 
     // Advance 10m before guest joins
     clock.advanceBy(10 * 60 * 1000);
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'A7K9-M2P4',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest, 'A7K9-M2P4', 'João');
 
     const expectedAfterJoin = clock.now() + 60 * 60 * 1000;
     expect(host.sent.some((m) => m.type === 'activity_reset' && m.expiresAt === expectedAfterJoin)).toBe(true);
-    expect(guest.sent[0]).toMatchObject({
+    expect(guest.sent.at(-1)).toMatchObject({
       type: 'room_joined',
       expiresAt: expectedAfterJoin,
     });
@@ -176,13 +234,14 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
     });
   });
 
-  it('enforces 24h hard TTL ceiling even with continuous activity and emits reason hard_ttl', () => {
+  it('enforces 24h hard TTL ceiling even with continuous activity and emits reason hard_ttl', async () => {
     const start = 1_700_000_000_000;
     const clock = new ManualClock(start);
     const store = new RoomStore(clock);
 
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'H4RD-24HR');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -190,13 +249,9 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
       roomCode: 'H4RD-24HR',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
     });
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'H4RD-24HR',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest, 'H4RD-24HR', 'João');
 
     // Keep room active every 45m until 23h15m
     for (let i = 0; i < 31; i += 1) {
@@ -243,7 +298,7 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
     expect(guest.isClosed()).toBe(true);
   });
 
-  it('respects PULSO_INACTIVITY_MS environment configuration', () => {
+  it('respects PULSO_INACTIVITY_MS environment configuration', async () => {
     const prev = process.env.PULSO_INACTIVITY_MS;
     process.env.PULSO_INACTIVITY_MS = '120000';
     try {
@@ -251,6 +306,7 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
       const clock = new ManualClock(start);
       const store = new RoomStore(clock);
       const host = createFakeClient();
+      const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'ENV2-2345');
 
       store.handleMessage(host.client, {
         type: 'create_room',
@@ -258,6 +314,7 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
         roomCode: 'ENV2-2345',
         displayName: 'Ana',
         mode: 'normal',
+        joinAuthKey,
       });
 
       expect(host.sent[0]).toMatchObject({
@@ -280,11 +337,12 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
     }
   });
 
-  it('caps client-requested inactivityDurationMs to authoritative 60m default', () => {
+  it('caps client-requested inactivityDurationMs to authoritative 60m default', async () => {
     const start = 1_700_000_000_000;
     const clock = new ManualClock(start);
     const store = new RoomStore(clock);
     const host = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'CAP6-24HR');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -292,6 +350,7 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
       roomCode: 'CAP6-24HR',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
       inactivityDurationMs: 24 * 60 * 60 * 1000,
     });
 
@@ -310,13 +369,14 @@ describe('RoomStore lifecycle: authoritative inactivity timer & 24h hard TTL', (
 });
 
 describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_room', () => {
-  it('frees only guest slot on guest leave_room so a 2nd guest can join with fresh ECDH, and purges immediately with host_left when host leaves', () => {
+  it('frees only guest slot on guest leave_room so a 2nd guest can join with fresh ECDH, and purges immediately with host_left when host leaves', async () => {
     const clock = new ManualClock(1_700_000_000_000);
     const store = new RoomStore(clock);
 
     const host = createFakeClient();
     const guest1 = createFakeClient();
     const guest2 = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'AV23-ABCD');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -324,13 +384,9 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
       roomCode: 'AV23-ABCD',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
     });
-    store.handleMessage(guest1.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'AV23-ABCD',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest1, 'AV23-ABCD', 'João');
 
     // Guest 1 leaves explicitly -> Host receives participant_left, room remains open
     store.handleMessage(guest1.client, {
@@ -346,14 +402,9 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
       participants: [{ role: 'host', displayName: 'Ana', online: true }],
     });
 
-    // Guest 2 joins and establishes fresh ECDH handshake
-    store.handleMessage(guest2.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'AV23-ABCD',
-      displayName: 'Maria',
-    });
-    expect(guest2.sent[0]).toMatchObject({
+    // Guest 2 joins and establishes fresh ECDH + ML-KEM handshake
+    await storeJoinViaChallenge(store, guest2, 'AV23-ABCD', 'Maria');
+    expect(guest2.sent.at(-1)).toMatchObject({
       type: 'room_joined',
       roomCode: 'AV23-ABCD',
       participant: { role: 'guest', displayName: 'Maria' },
@@ -362,12 +413,15 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
     store.handleMessage(guest2.client, {
       type: 'key_exchange',
       version: WS_PROTOCOL_VERSION,
-      publicKeyJwk: { kty: 'EC', crv: 'P-256', x: 'new-x', y: 'new-y' },
-      hasSecret: true,
+      suite: E2EE_SUITE_V2,
+      publicKeyJwk: { kty: 'EC', crv: 'P-256', x: LIFECYCLE_JWK_X, y: LIFECYCLE_JWK_Y },
+      mlkemCiphertext: LIFECYCLE_CT,
     });
     expect(host.sent.at(-1)).toMatchObject({
       type: 'key_exchange',
-      publicKeyJwk: { x: 'new-x', y: 'new-y' },
+      suite: E2EE_SUITE_V2,
+      publicKeyJwk: { x: LIFECYCLE_JWK_X, y: LIFECYCLE_JWK_Y },
+      mlkemCiphertext: LIFECYCLE_CT,
     });
 
     // Host leaves explicitly -> room purged immediately, Guest 2 notified with reason: 'host_left' and socket closed
@@ -383,13 +437,14 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
     expect(guest2.isClosed()).toBe(true);
   });
 
-  it('preserves slot during 30s grace window on abrupt disconnect and allows reconnect_room with sessionToken', () => {
+  it('preserves slot during 30s grace window on abrupt disconnect and allows reconnect_room with sessionToken', async () => {
     const start = 1_700_000_000_000;
     const clock = new ManualClock(start);
     const store = new RoomStore(clock, { graceWindowMs: 30_000 });
 
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'RC34-ABCD');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -397,20 +452,16 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
       roomCode: 'RC34-ABCD',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
     });
     const hostJoined = host.sent[0];
     if (hostJoined.type !== 'room_joined' || !hostJoined.sessionToken) {
       throw new Error('Expected host sessionToken');
     }
 
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'RC34-ABCD',
-      displayName: 'João',
-    });
-    const guestJoined = guest.sent[0];
-    if (guestJoined.type !== 'room_joined' || !guestJoined.sessionToken) {
+    await storeJoinViaChallenge(store, guest, 'RC34-ABCD', 'João');
+    const guestJoined = guest.sent.at(-1);
+    if (!guestJoined || guestJoined.type !== 'room_joined' || !guestJoined.sessionToken) {
       throw new Error('Expected guest sessionToken');
     }
 
@@ -425,10 +476,9 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
     // 3rd entrant still cannot steal the reserved guest slot during 30s grace window
     const intruder = createFakeClient();
     store.handleMessage(intruder.client, {
-      type: 'join_room',
+      type: 'join_init',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'RC34-ABCD',
-      displayName: 'Intruso',
     });
     expect(intruder.sent).toEqual([
       { type: 'room_error', version: WS_PROTOCOL_VERSION, code: 'room_full' },
@@ -492,11 +542,12 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
     expect(host.sent.some((m) => m.type === 'encrypted_message' && m.envelope.ciphertext === 'after-reconnect')).toBe(true);
   });
 
-  it('removes guest and notifies host with participant_left when guest grace window expires after 30s', () => {
+  it('removes guest and notifies host with participant_left when guest grace window expires after 30s', async () => {
     const clock = new ManualClock(1_700_000_000_000);
     const store = new RoomStore(clock, { graceWindowMs: 30_000 });
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'GR34-GUST');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -504,15 +555,11 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
       roomCode: 'GR34-GUST',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
     });
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'GR34-GUST',
-      displayName: 'João',
-    });
-    const guestJoined = guest.sent[0];
-    if (guestJoined.type !== 'room_joined' || !guestJoined.sessionToken) {
+    await storeJoinViaChallenge(store, guest, 'GR34-GUST', 'João');
+    const guestJoined = guest.sent.at(-1);
+    if (!guestJoined || guestJoined.type !== 'room_joined' || !guestJoined.sessionToken) {
       throw new Error('Expected guest sessionToken');
     }
 
@@ -541,20 +588,16 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
 
     // A new guest can now join
     const newGuest = createFakeClient();
-    store.handleMessage(newGuest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'GR34-GUST',
-      displayName: 'Clara',
-    });
-    expect(newGuest.sent[0]).toMatchObject({ type: 'room_joined', roomCode: 'GR34-GUST' });
+    await storeJoinViaChallenge(store, newGuest, 'GR34-GUST', 'Clara');
+    expect(newGuest.sent.at(-1)).toMatchObject({ type: 'room_joined', roomCode: 'GR34-GUST' });
   });
 
-  it('purges room with reason grace_timeout when host grace window expires or when both disconnect beyond 30s', () => {
+  it('purges room with reason grace_timeout when host grace window expires or when both disconnect beyond 30s', async () => {
     const clock = new ManualClock(1_700_000_000_000);
     const store = new RoomStore(clock, { graceWindowMs: 30_000 });
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey1 = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'GR34-H2ST');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -562,13 +605,9 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
       roomCode: 'GR34-H2ST',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey: joinAuthKey1,
     });
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'GR34-H2ST',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest, 'GR34-H2ST', 'João');
 
     // Host drops abruptly -> guest stays connected until 30s expires
     store.handleDisconnect(host.client);
@@ -586,10 +625,9 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
     // Room is completely purged
     const probe = createFakeClient();
     store.handleMessage(probe.client, {
-      type: 'join_room',
+      type: 'join_init',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'GR34-H2ST',
-      displayName: 'Probe',
     });
     expect(probe.sent).toEqual([
       { type: 'room_error', version: WS_PROTOCOL_VERSION, code: 'room_not_found' },
@@ -598,19 +636,16 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
     // Scenario 2: both disconnect abruptly -> room purged after 30s
     const host2 = createFakeClient();
     const guest2 = createFakeClient();
+    const joinAuthKey2 = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'B2TH-G234');
     store.handleMessage(host2.client, {
       type: 'create_room',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'B2TH-G234',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey: joinAuthKey2,
     });
-    store.handleMessage(guest2.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'B2TH-G234',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest2, 'B2TH-G234', 'João');
 
     store.handleDisconnect(host2.client);
     clock.advanceBy(5_000);
@@ -620,10 +655,9 @@ describe('RoomStore lifecycle: explicit leave vs 30s grace window & reconnect_ro
     // At t=30s host grace expired -> entire room purged
     const probe2 = createFakeClient();
     store.handleMessage(probe2.client, {
-      type: 'join_room',
+      type: 'join_init',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'B2TH-G234',
-      displayName: 'Probe',
     });
     expect(probe2.sent).toEqual([
       { type: 'room_error', version: WS_PROTOCOL_VERSION, code: 'room_not_found' },
@@ -681,6 +715,7 @@ describe('Fastify injectWS lifecycle integration with ManualClock', () => {
     const hostReader = createWsReader(hostWs);
     const guest1Reader = createWsReader(guestWs1);
 
+    const joinAuthKey = await deriveJoinAuthKey(LIFECYCLE_SECRET, 'WS99-K2P4');
     hostWs.send(
       JSON.stringify({
         type: 'create_room',
@@ -688,20 +723,13 @@ describe('Fastify injectWS lifecycle integration with ManualClock', () => {
         roomCode: 'WS99-K2P4',
         displayName: 'Ana',
         mode: 'normal',
+        joinAuthKey,
       }),
     );
     const hostJoined = await hostReader.next();
     expect(hostJoined.type).toBe('room_joined');
 
-    guestWs1.send(
-      JSON.stringify({
-        type: 'join_room',
-        version: WS_PROTOCOL_VERSION,
-        roomCode: 'WS99-K2P4',
-        displayName: 'João',
-      }),
-    );
-    const guestJoined = await guest1Reader.next();
+    const guestJoined = await wsJoinViaChallenge(guestWs1, guest1Reader, 'WS99-K2P4', 'João');
     if (guestJoined.type !== 'room_joined' || !guestJoined.sessionToken) {
       throw new Error('Expected guest sessionToken');
     }

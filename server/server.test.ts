@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { encodeBase64Url } from '../shared/joinAuth';
 import { WS_PROTOCOL_VERSION } from '../shared/protocol';
 import { createE2eeSession } from '../src/crypto/e2eeSession';
 import { buildInviteUrl, parseInviteUrl } from '../src/domain/inviteLink';
@@ -126,7 +127,12 @@ describe('PULSO Fastify server HTTP + WebSocket integration', () => {
     // Unknown room returns room_not_found
     const lostGuest = createObservedWsClient(wsUrl);
     cleanups.push(() => lostGuest.transport.dispose());
-    await lostGuest.transport.joinRoom({ roomCode: 'A7K9-M2P4', displayName: 'Perdido' });
+    const secretKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    await lostGuest.transport.joinRoom({
+      roomCode: 'A7K9-M2P4',
+      displayName: 'Perdido',
+      secretKey,
+    });
     const notFound = await waitForEvent(lostGuest.events, 'room_error');
     expect(notFound.code).toBe('room_not_found');
 
@@ -139,7 +145,6 @@ describe('PULSO Fastify server HTTP + WebSocket integration', () => {
     cleanups.push(() => intruder.transport.dispose());
 
     const roomCode = 'X9K2-P7M4';
-    const secretKey = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
     const inviteUrl = buildInviteUrl({
       origin: address,
       roomCode,
@@ -154,6 +159,7 @@ describe('PULSO Fastify server HTTP + WebSocket integration', () => {
       roomCode,
       displayName: 'Ana',
       mode: 'normal',
+      secretKey,
     });
     const hostJoined = await waitForEvent(host.events, 'room_joined');
 
@@ -161,6 +167,7 @@ describe('PULSO Fastify server HTTP + WebSocket integration', () => {
     await guest.transport.joinRoom({
       roomCode: parsedInvite.roomCode,
       displayName: 'João',
+      secretKey: parsedInvite.secretKey,
     });
     const guestJoined = await waitForEvent(guest.events, 'room_joined');
     await waitForEvent(host.events, 'participant_joined');
@@ -169,6 +176,7 @@ describe('PULSO Fastify server HTTP + WebSocket integration', () => {
     await intruder.transport.joinRoom({
       roomCode,
       displayName: 'Intruso',
+      secretKey,
     });
     const fullErr = await waitForEvent(intruder.events, 'room_error');
     expect(fullErr.code).toBe('room_full');
@@ -195,9 +203,11 @@ describe('PULSO Fastify server HTTP + WebSocket integration', () => {
 
     const hostPub = await hostE2ee.init();
     const guestPub = await guestE2ee.init();
+    const dummyEk = encodeBase64Url(new Uint8Array(1568).fill(0x55));
+    const dummyCt = encodeBase64Url(new Uint8Array(1568).fill(0x66));
 
-    await host.transport.sendKeyExchange(hostPub, { hasSecret: true });
-    await guest.transport.sendKeyExchange(guestPub, { hasSecret: true });
+    await host.transport.sendKeyExchange(hostPub, { mlkemEncapsulationKey: dummyEk });
+    await guest.transport.sendKeyExchange(guestPub, { mlkemCiphertext: dummyCt });
 
     const guestSawHostKey = await waitForEvent(guest.events, 'key_exchange');
     const hostSawGuestKey = await waitForEvent(host.events, 'key_exchange');

@@ -498,9 +498,9 @@ function emitEvent(stdout: NodeJS.WritableStream, event: SidecarEvent): void {
   stdout.write(`${JSON.stringify(event)}\n`);
 }
 
-function errorMessage(err: unknown, redactNetwork: boolean): string {
+function errorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err);
-  return redactNetwork ? redactSensitiveNetworkInfo(raw) : raw;
+  return redactSensitiveNetworkInfo(raw);
 }
 
 /**
@@ -519,8 +519,7 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
   const stderr: NodeJS.WritableStream = options.stderr ?? process.stderr;
 
   const writeStderr = (line: string) => {
-    const safeLine = mode === 'tor' ? redactSensitiveNetworkInfo(line) : line;
-    stderr.write(`${safeLine}\n`);
+    stderr.write(`${redactSensitiveNetworkInfo(line)}\n`);
   };
 
   let customBridges = options.customBridges;
@@ -651,7 +650,7 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
     } catch (err) {
       emitEvent(stdout, {
         event: 'error',
-        message: errorMessage(err, true),
+        message: errorMessage(err),
       });
       throw err;
     }
@@ -668,7 +667,7 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
       .catch((err) => {
         emitEvent(stdout, {
           event: 'error',
-          message: errorMessage(err, true),
+          message: errorMessage(err),
         });
         throw err;
       });
@@ -726,7 +725,7 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
     await app.close().catch(() => {});
     emitEvent(stdout, {
       event: 'error',
-      message: errorMessage(err, false),
+      message: errorMessage(err),
     });
     throw err;
   }
@@ -777,7 +776,7 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
         return publicOrigin;
       })
       .catch((err) => {
-        const message = errorMessage(err, false);
+        const message = errorMessage(err);
         emitEvent(stdout, {
           event: 'tunnel_error',
           provider: tunnelAdapter!.provider,
@@ -875,8 +874,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
 
 if (isDirectExecution()) {
   runCli().catch((err) => {
-    const message = err instanceof Error ? err.message : String(err);
-    emitEvent(process.stdout, { event: 'error', message });
+    emitEvent(process.stdout, { event: 'error', message: errorMessage(err) });
     process.exit(1);
   });
 }

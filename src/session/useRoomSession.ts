@@ -129,7 +129,6 @@ export interface RoomSessionState {
 interface PendingKeyExchange {
   senderId: string;
   publicKeyJwk: JsonWebKey;
-  hasSecret?: boolean;
 }
 
 export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSessionState {
@@ -257,8 +256,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       if (handshakeStartedRef.current || sessionGenRef.current !== gen) return;
       handshakeStartedRef.current = true;
 
-      const isLocalHost = localParticipantRef.current?.role === 'host';
-      const useSecretKey = !(isLocalHost && peerKey.hasSecret === false);
+      const useSecretKey = Boolean(secretKeyRef.current);
 
       try {
         const derivedSas = await session.completeKeyExchange(peerKey.publicKeyJwk, {
@@ -324,9 +322,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
         if (peerPresentRef.current && !sentLocalKeyRef.current) {
           sentLocalKeyRef.current = true;
-          void transport.sendKeyExchange(pubJwk, {
-            hasSecret: Boolean(secretKeyRef.current),
-          });
+          void transport.sendKeyExchange(pubJwk);
         }
 
         if (pendingPeerKeyRef.current) {
@@ -415,9 +411,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
           if (localPubJwkRef.current) {
             sentLocalKeyRef.current = true;
-            void transport.sendKeyExchange(localPubJwkRef.current, {
-              hasSecret: Boolean(secretKeyRef.current),
-            });
+            void transport.sendKeyExchange(localPubJwkRef.current);
           }
           break;
         }
@@ -448,7 +442,6 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           const payload: PendingKeyExchange = {
             senderId: event.senderId,
             publicKeyJwk: event.publicKeyJwk,
-            hasSecret: event.hasSecret,
           };
 
           if (!session || !localPubJwkRef.current) {
@@ -458,9 +451,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
           if (!sentLocalKeyRef.current) {
             sentLocalKeyRef.current = true;
-            void transport.sendKeyExchange(localPubJwkRef.current, {
-              hasSecret: Boolean(secretKeyRef.current),
-            });
+            void transport.sendKeyExchange(localPubJwkRef.current);
           }
 
           void finalizeHandshake(session, gen, payload);
@@ -631,6 +622,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
         roomCode: code,
         displayName: cleanName,
         mode: effectiveMode,
+        secretKey: secretKeyRef.current,
         onionAddress: resolvedOnion,
         inactivityDurationMs: options.inactivityDurationMs,
       });
@@ -655,6 +647,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       await transport.joinRoom({
         roomCode: formatted,
         displayName: cleanName,
+        secretKey: secretKeyRef.current,
       });
     },
     [options.defaultDisplayName, transport],

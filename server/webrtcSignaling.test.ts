@@ -1,9 +1,70 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it } from 'vitest';
+import { computeJoinProof, deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
 import { WS_PROTOCOL_VERSION, type CallSignal, type ServerWsMessage } from '../shared/protocol';
 import { createServer } from './app';
 import { ManualClock } from './clock';
 import { RoomStore, type ClientSession } from './roomStore';
+
+const SIG_SECRET = encodeBase64Url(new Uint8Array(32).fill(0x12));
+
+async function storeJoinViaChallenge(
+  store: RoomStore,
+  guest: { client: ClientSession; sent: ServerWsMessage[] },
+  roomCode: string,
+  displayName: string,
+) {
+  store.handleMessage(guest.client, {
+    type: 'join_init',
+    version: WS_PROTOCOL_VERSION,
+    roomCode,
+  });
+  const challenge = guest.sent.at(-1);
+  if (!challenge || challenge.type !== 'join_challenge') return;
+  const authKey = await deriveJoinAuthKey(SIG_SECRET, roomCode);
+  const joinProof = await computeJoinProof(authKey, {
+    roomCode: challenge.roomCode,
+    roomSessionId: challenge.roomSessionId,
+    challengeNonce: challenge.challengeNonce,
+  });
+  store.handleMessage(guest.client, {
+    type: 'join_room',
+    version: WS_PROTOCOL_VERSION,
+    roomCode: challenge.roomCode,
+    roomSessionId: challenge.roomSessionId,
+    displayName,
+    joinProof,
+  });
+}
+
+async function wsJoinViaChallenge(
+  ws: { send: (d: string) => void; once: (event: string, cb: (data: Buffer) => void) => void },
+  roomCode: string,
+  displayName: string,
+) {
+  const chP = nextWsMessage(ws);
+  ws.send(JSON.stringify({ type: 'join_init', version: WS_PROTOCOL_VERSION, roomCode }));
+  const ch = await chP;
+  if (ch.type !== 'join_challenge') return ch;
+  const authKey = await deriveJoinAuthKey(SIG_SECRET, roomCode);
+  const joinProof = await computeJoinProof(authKey, {
+    roomCode: ch.roomCode,
+    roomSessionId: ch.roomSessionId,
+    challengeNonce: ch.challengeNonce,
+  });
+  const joinedP = nextWsMessage(ws);
+  ws.send(
+    JSON.stringify({
+      type: 'join_room',
+      version: WS_PROTOCOL_VERSION,
+      roomCode: ch.roomCode,
+      roomSessionId: ch.roomSessionId,
+      displayName,
+      joinProof,
+    }),
+  );
+  return joinedP;
+}
 
 function createFakeClient() {
   const sent: ServerWsMessage[] = [];
@@ -26,7 +87,7 @@ function nextWsMessage(ws: {
 }
 
 describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
-  it('delivers iceServers in Normal mode room_joined, forwards all call_signal types, and resets inactivity timer', () => {
+  it('delivers iceServers in Normal mode room_joined, forwards all call_signal types, and resets inactivity timer', async () => {
     const clock = new ManualClock(1_700_000_000_000);
     const customIce = [{ urls: ['stun:stun.l.google.com:19302'] }];
     const store = new RoomStore(clock, {
@@ -35,6 +96,7 @@ describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
 
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(SIG_SECRET, 'X9K2-P7M4');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -42,6 +104,7 @@ describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
       roomCode: 'X9K2-P7M4',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey,
       inactivityDurationMs: 60_000,
     });
 
@@ -52,14 +115,9 @@ describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
 
     clock.advanceBy(10_000);
 
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'X9K2-P7M4',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest, 'X9K2-P7M4', 'João');
 
-    const guestJoined = guest.sent[0];
+    const guestJoined = guest.sent.at(-1)!;
     expect(guestJoined.type).toBe('room_joined');
     if (guestJoined.type !== 'room_joined') throw new Error('Expected room_joined');
     expect(guestJoined.iceServers).toEqual(customIce);
@@ -143,7 +201,7 @@ describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
     }
   });
 
-  it('omits iceServers in Tor mode room_joined and rejects call_signal with tor_video_blocked without forwarding or resetting activity', () => {
+  it('omits iceServers in Tor mode room_joined and rejects call_signal with tor_video_blocked without forwarding or resetting activity', async () => {
     const clock = new ManualClock(1_700_000_000_000);
     const store = new RoomStore(clock, {
       iceServersProvider: () => [{ urls: ['stun:stun.l.google.com:19302'] }],
@@ -151,6 +209,7 @@ describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
 
     const host = createFakeClient();
     const guest = createFakeClient();
+    const joinAuthKey = await deriveJoinAuthKey(SIG_SECRET, 'T7R2-M9P4');
 
     store.handleMessage(host.client, {
       type: 'create_room',
@@ -159,6 +218,7 @@ describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
       displayName: 'Ana',
       mode: 'tor',
       onionAddress: 'http://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.onion',
+      joinAuthKey,
       inactivityDurationMs: 60_000,
     });
 
@@ -166,14 +226,9 @@ describe('WebRTC signaling & Tor blocking (RoomStore)', () => {
     expect(hostJoined.type).toBe('room_joined');
     expect(hostJoined).not.toHaveProperty('iceServers');
 
-    store.handleMessage(guest.client, {
-      type: 'join_room',
-      version: WS_PROTOCOL_VERSION,
-      roomCode: 'T7R2-M9P4',
-      displayName: 'João',
-    });
+    await storeJoinViaChallenge(store, guest, 'T7R2-M9P4', 'João');
 
-    const guestJoined = guest.sent[0];
+    const guestJoined = guest.sent.at(-1)!;
     expect(guestJoined.type).toBe('room_joined');
     expect(guestJoined).not.toHaveProperty('iceServers');
 
@@ -240,6 +295,7 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
     cleanups.push(() => guestWs.close());
 
     const hostJoinedPromise = nextWsMessage(hostWs);
+    const joinAuthKey = await deriveJoinAuthKey(SIG_SECRET, 'X9K2-P7M4');
     hostWs.send(
       JSON.stringify({
         type: 'create_room',
@@ -247,6 +303,7 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
         roomCode: 'X9K2-P7M4',
         displayName: 'Ana',
         mode: 'normal',
+        joinAuthKey,
         inactivityDurationMs: 60_000,
       }),
     );
@@ -257,17 +314,9 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
       { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
     ]);
 
-    const guestJoinedPromise = nextWsMessage(guestWs);
     const hostPeerJoinedPromise = nextWsMessage(hostWs);
-    guestWs.send(
-      JSON.stringify({
-        type: 'join_room',
-        version: WS_PROTOCOL_VERSION,
-        roomCode: 'X9K2-P7M4',
-        displayName: 'João',
-      }),
-    );
-    const [guestJoined] = await Promise.all([guestJoinedPromise, hostPeerJoinedPromise]);
+    const guestJoined = await wsJoinViaChallenge(guestWs, 'X9K2-P7M4', 'João');
+    await hostPeerJoinedPromise;
     if (guestJoined.type !== 'room_joined') throw new Error('Expected room_joined');
     expect(guestJoined.iceServers).toEqual([
       { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
@@ -323,6 +372,7 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
     cleanups.push(() => guestWs.close());
 
     const hostJoinedPromise = nextWsMessage(hostWs);
+    const joinAuthKey = await deriveJoinAuthKey(SIG_SECRET, 'T7R2-M9P4');
     hostWs.send(
       JSON.stringify({
         type: 'create_room',
@@ -330,22 +380,15 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
         roomCode: 'T7R2-M9P4',
         displayName: 'Ana',
         mode: 'tor',
+        joinAuthKey,
       }),
     );
     const hostJoined = await hostJoinedPromise;
     expect(hostJoined).not.toHaveProperty('iceServers');
 
-    const guestJoinedPromise = nextWsMessage(guestWs);
     const hostPeerPromise = nextWsMessage(hostWs);
-    guestWs.send(
-      JSON.stringify({
-        type: 'join_room',
-        version: WS_PROTOCOL_VERSION,
-        roomCode: 'T7R2-M9P4',
-        displayName: 'João',
-      }),
-    );
-    const [guestJoined] = await Promise.all([guestJoinedPromise, hostPeerPromise]);
+    const guestJoined = await wsJoinViaChallenge(guestWs, 'T7R2-M9P4', 'João');
+    await hostPeerPromise;
     expect(guestJoined).not.toHaveProperty('iceServers');
 
     const guestMessages: ServerWsMessage[] = [];
@@ -398,6 +441,7 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
     cleanups.push(() => guestWs.close());
 
     const hostJoinedPromise = nextWsMessage(hostWs);
+    const joinAuthKey = await deriveJoinAuthKey(SIG_SECRET, 'T8R4-M2P9');
     hostWs.send(
       JSON.stringify({
         type: 'create_room',
@@ -405,6 +449,7 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
         roomCode: 'T8R4-M2P9',
         displayName: 'Ana',
         mode: 'normal',
+        joinAuthKey,
       }),
     );
     const hostJoined = await hostJoinedPromise;
@@ -415,17 +460,9 @@ describe('WebRTC signaling & Tor blocking (Fastify injectWS)', () => {
     });
     expect(hostJoined).not.toHaveProperty('iceServers');
 
-    const guestJoinedPromise = nextWsMessage(guestWs);
     const hostPeerPromise = nextWsMessage(hostWs);
-    guestWs.send(
-      JSON.stringify({
-        type: 'join_room',
-        version: WS_PROTOCOL_VERSION,
-        roomCode: 'T8R4-M2P9',
-        displayName: 'João',
-      }),
-    );
-    const [guestJoined] = await Promise.all([guestJoinedPromise, hostPeerPromise]);
+    const guestJoined = await wsJoinViaChallenge(guestWs, 'T8R4-M2P9', 'João');
+    await hostPeerPromise;
     expect(guestJoined).toMatchObject({
       type: 'room_joined',
       mode: 'tor',

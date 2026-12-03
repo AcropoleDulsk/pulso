@@ -47,6 +47,7 @@ export const zhCN: TranslationDictionary = {
   },
   errors: {
     invalid_code: '房间代码无效，请检查 8 位字符（例如：A7K9-M2P4）。',
+    invalid_invite: '邀请链接无效或不完整，请粘贴包含密钥的完整邀请。',
     room_not_found: '房间不存在或已过期。',
     room_full: '此 1 对 1 房间已有 2 位参与者。',
     room_expired: '此房间已过期或已被房主关闭。',

@@ -1,17 +1,38 @@
+import {
+  CHALLENGE_NONCE_BYTES,
+  JOIN_AUTH_KEY_BYTES,
+  JOIN_PROOF_BYTES,
+  ROOM_SESSION_ID_BYTES,
+  computeJoinProof,
+  constantTimeEqualBase64Url,
+  createRandomBase64Url,
+  decodeBase64UrlStrict,
+  resolveJoinAuthKey,
+} from '../../shared/joinAuth';
+import { E2EE_SUITE_V2 } from '../../shared/protocol';
 import { formatRoomCode, isValidRoomCode } from '../domain/roomCode';
 import type {
   CallSignal,
+  E2eeSuite,
   EncryptedEnvelope,
   Participant,
   RoomMode,
   TransportEvent,
 } from '../domain/types';
-import type { CreateRoomParams, JoinRoomParams, RoomTransport } from './RoomTransport';
+import type {
+  CreateRoomParams,
+  JoinRoomParams,
+  RoomTransport,
+  SendKeyExchangeOptions,
+} from './RoomTransport';
 
 const DEFAULT_INACTIVITY_MS = 60 * 60 * 1000;
 
 interface InMemoryRoom {
   roomCode: string;
+  roomSessionId: string;
+  joinAuthKey: string;
+  joinAuthKeyBytes: Uint8Array;
   mode: RoomMode;
   onionAddress?: string;
   inactivityDurationMs: number;
@@ -22,7 +43,7 @@ interface InMemoryRoom {
 
 /**
  * Deterministic in-memory hub producing paired or multi-client RoomTransport
- * instances for Vitest UI integration tests.
+ * instances for Vitest UI integration tests, enforcing the same server-blind invite proof contract.
  */
 export class InMemoryTransportHub {
   private readonly rooms = new Map<string, InMemoryRoom>();
@@ -35,15 +56,29 @@ export class InMemoryTransportHub {
   }
 
   /** @internal */
-  _createRoom(client: InMemoryClient, params: CreateRoomParams): void {
+  async _createRoom(client: InMemoryClient, params: CreateRoomParams): Promise<void> {
     if (!isValidRoomCode(params.roomCode)) {
       client._emit({ type: 'room_error', code: 'invalid_code' });
       return;
     }
 
     const code = formatRoomCode(params.roomCode);
+    const joinAuthKey = await resolveJoinAuthKey({
+      roomCode: code,
+      secretKey: params.secretKey,
+      joinAuthKey: params.joinAuthKey,
+    });
+    const joinAuthKeyBytes = joinAuthKey
+      ? decodeBase64UrlStrict(joinAuthKey, JOIN_AUTH_KEY_BYTES)
+      : null;
+    if (!joinAuthKey || !joinAuthKeyBytes) {
+      client._emit({ type: 'room_error', code: 'invalid_invite' });
+      return;
+    }
+
     const durationMs = params.inactivityDurationMs ?? DEFAULT_INACTIVITY_MS;
     const expiresAt = Date.now() + durationMs;
+    const roomSessionId = createRandomBase64Url(ROOM_SESSION_ID_BYTES);
 
     const participant: Participant = {
       id: client.id,
@@ -54,6 +89,9 @@ export class InMemoryTransportHub {
 
     const room: InMemoryRoom = {
       roomCode: code,
+      roomSessionId,
+      joinAuthKey,
+      joinAuthKeyBytes,
       mode: params.mode,
       onionAddress: params.onionAddress,
       inactivityDurationMs: durationMs,
@@ -67,6 +105,7 @@ export class InMemoryTransportHub {
     client._emit({
       type: 'room_joined',
       roomCode: code,
+      roomSessionId,
       participant,
       participants: [participant],
       mode: room.mode,
@@ -76,13 +115,23 @@ export class InMemoryTransportHub {
   }
 
   /** @internal */
-  _joinRoom(client: InMemoryClient, params: JoinRoomParams): void {
+  async _joinRoom(client: InMemoryClient, params: JoinRoomParams): Promise<void> {
     if (!isValidRoomCode(params.roomCode)) {
       client._emit({ type: 'room_error', code: 'invalid_code' });
       return;
     }
 
     const code = formatRoomCode(params.roomCode);
+    const joinAuthKey = await resolveJoinAuthKey({
+      roomCode: code,
+      secretKey: params.secretKey,
+      joinAuthKey: params.joinAuthKey,
+    });
+    if (!joinAuthKey) {
+      client._emit({ type: 'room_error', code: 'invalid_invite' });
+      return;
+    }
+
     const room = this.rooms.get(code);
     if (!room) {
       client._emit({ type: 'room_error', code: 'room_not_found' });
@@ -90,7 +139,7 @@ export class InMemoryTransportHub {
     }
 
     if (Date.now() >= room.expiresAt) {
-      this.rooms.delete(code);
+      this._deleteRoom(code, room);
       client._emit({ type: 'room_error', code: 'room_expired' });
       return;
     }
@@ -98,6 +147,39 @@ export class InMemoryTransportHub {
     if (room.guest !== null && room.guest !== client) {
       // Strict 1:1 privacy: reject without leaking messages or participant metadata
       client._emit({ type: 'room_error', code: 'room_full' });
+      return;
+    }
+
+    const challengeNonce = createRandomBase64Url(CHALLENGE_NONCE_BYTES);
+    const presentedProof = await computeJoinProof(joinAuthKey, {
+      roomCode: code,
+      roomSessionId: room.roomSessionId,
+      challengeNonce,
+    });
+    const expectedProof = await computeJoinProof(room.joinAuthKey, {
+      roomCode: code,
+      roomSessionId: room.roomSessionId,
+      challengeNonce,
+    });
+
+    const valid = constantTimeEqualBase64Url(
+      presentedProof,
+      expectedProof,
+      JOIN_PROOF_BYTES,
+    );
+
+    if (this.rooms.get(code) !== room || Date.now() >= room.expiresAt) {
+      client._emit({ type: 'room_error', code: 'room_expired' });
+      return;
+    }
+
+    if (room.guest !== null && room.guest !== client) {
+      client._emit({ type: 'room_error', code: 'room_full' });
+      return;
+    }
+
+    if (!valid) {
+      client._emit({ type: 'room_error', code: 'invalid_invite' });
       return;
     }
 
@@ -116,6 +198,7 @@ export class InMemoryTransportHub {
     client._emit({
       type: 'room_joined',
       roomCode: code,
+      roomSessionId: room.roomSessionId,
       participant: guestParticipant,
       participants,
       mode: room.mode,
@@ -139,7 +222,7 @@ export class InMemoryTransportHub {
     if (!room) return;
 
     if (room.host === client) {
-      this.rooms.delete(code);
+      this._deleteRoom(code, room);
       if (room.guest) {
         room.guest._clearRoom();
         room.guest._emit({ type: 'room_expired' });
@@ -165,7 +248,7 @@ export class InMemoryTransportHub {
     client._clearRoom();
     if (!room) return;
 
-    this.rooms.delete(code);
+    this._deleteRoom(code, room);
     const peer = room.host === client ? room.guest : room.guest === client ? room.host : null;
     if (peer) {
       peer._clearRoom();
@@ -196,6 +279,11 @@ export class InMemoryTransportHub {
     const event: TransportEvent = { type: 'activity_reset', expiresAt: room.expiresAt };
     room.host._emit(event);
     room.guest?._emit(event);
+  }
+
+  private _deleteRoom(code: string, room: InMemoryRoom): void {
+    room.joinAuthKeyBytes.fill(0);
+    this.rooms.delete(code);
   }
 
   private _getParticipants(room: InMemoryRoom): Participant[] {
@@ -248,12 +336,12 @@ class InMemoryClient implements RoomTransport {
 
   async createRoom(params: CreateRoomParams): Promise<void> {
     if (this.disposed) return;
-    this.hub._createRoom(this, params);
+    await this.hub._createRoom(this, params);
   }
 
   async joinRoom(params: JoinRoomParams): Promise<void> {
     if (this.disposed) return;
-    this.hub._joinRoom(this, params);
+    await this.hub._joinRoom(this, params);
   }
 
   async leaveRoom(): Promise<void> {
@@ -269,13 +357,73 @@ class InMemoryClient implements RoomTransport {
     this.hub._forwardToPeer(this, { type: 'encrypted_message', envelope });
   }
 
-  async sendKeyExchange(publicKeyJwk: JsonWebKey, options?: { hasSecret?: boolean }): Promise<void> {
+  async sendKeyExchange(
+    publicKeyJwk: JsonWebKey,
+    options?: SendKeyExchangeOptions,
+  ): Promise<void> {
     if (this.disposed || !this.participant) return;
     this.hub._forwardToPeer(this, {
       type: 'key_exchange',
       senderId: this.participant.id,
+      suite: options?.suite ?? E2EE_SUITE_V2,
       publicKeyJwk,
-      hasSecret: options?.hasSecret,
+      ...(options?.mlkemEncapsulationKey
+        ? { mlkemEncapsulationKey: options.mlkemEncapsulationKey }
+        : {}),
+      ...(options?.mlkemCiphertext ? { mlkemCiphertext: options.mlkemCiphertext } : {}),
+    });
+  }
+
+  async sendKeyConfirm(params: { epoch: number; macTag: string }): Promise<void> {
+    if (this.disposed || !this.participant) return;
+    this.hub._forwardToPeer(this, {
+      type: 'key_confirm',
+      senderId: this.participant.id,
+      epoch: params.epoch,
+      macTag: params.macTag,
+    });
+  }
+
+  async sendSasConfirm(params: { macTag: string }): Promise<void> {
+    if (this.disposed || !this.participant) return;
+    this.hub._forwardToPeer(this, {
+      type: 'sas_confirm',
+      senderId: this.participant.id,
+      macTag: params.macTag,
+    });
+  }
+
+  async sendSasReject(params?: { macTag?: string }): Promise<void> {
+    if (this.disposed || !this.participant) return;
+    this.hub._forwardToPeer(this, {
+      type: 'sas_reject',
+      senderId: this.participant.id,
+      ...(params?.macTag !== undefined ? { macTag: params.macTag } : {}),
+    });
+  }
+
+  async sendRekeyExchange(params: {
+    suite?: E2eeSuite;
+    epoch: number;
+    rekeyNonce: string;
+    publicKeyJwk: JsonWebKey;
+    mlkemEncapsulationKey?: string;
+    mlkemCiphertext?: string;
+    authTag: string;
+  }): Promise<void> {
+    if (this.disposed || !this.participant) return;
+    this.hub._forwardToPeer(this, {
+      type: 'rekey_exchange',
+      senderId: this.participant.id,
+      suite: params.suite ?? E2EE_SUITE_V2,
+      epoch: params.epoch,
+      rekeyNonce: params.rekeyNonce,
+      publicKeyJwk: params.publicKeyJwk,
+      ...(params.mlkemEncapsulationKey
+        ? { mlkemEncapsulationKey: params.mlkemEncapsulationKey }
+        : {}),
+      ...(params.mlkemCiphertext ? { mlkemCiphertext: params.mlkemCiphertext } : {}),
+      authTag: params.authTag,
     });
   }
 

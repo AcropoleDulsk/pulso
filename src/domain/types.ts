@@ -1,5 +1,6 @@
 import type {
   CallSignal,
+  E2eeSuite,
   IceServerConfig,
   Participant,
   ParticipantRole,
@@ -12,6 +13,7 @@ import type {
 
 export type {
   CallSignal,
+  E2eeSuite,
   IceServerConfig,
   Participant,
   ParticipantRole,
@@ -53,6 +55,7 @@ export type TransportEvent =
   | {
       type: 'room_joined';
       roomCode: string;
+      roomSessionId?: string;
       participant: Participant;
       participants: Participant[];
       mode: RoomMode;
@@ -77,8 +80,37 @@ export type TransportEvent =
   | {
       type: 'key_exchange';
       senderId: string;
+      suite?: E2eeSuite;
       publicKeyJwk: JsonWebKey;
-      hasSecret?: boolean;
+      mlkemEncapsulationKey?: string;
+      mlkemCiphertext?: string;
+    }
+  | {
+      type: 'key_confirm';
+      senderId: string;
+      epoch: number;
+      macTag: string;
+    }
+  | {
+      type: 'sas_confirm';
+      senderId: string;
+      macTag: string;
+    }
+  | {
+      type: 'sas_reject';
+      senderId: string;
+      macTag?: string;
+    }
+  | {
+      type: 'rekey_exchange';
+      senderId: string;
+      suite: E2eeSuite;
+      epoch: number;
+      rekeyNonce: string;
+      publicKeyJwk: JsonWebKey;
+      mlkemEncapsulationKey?: string;
+      mlkemCiphertext?: string;
+      authTag: string;
     }
   | {
       type: 'typing';
@@ -109,6 +141,7 @@ export type TransportEvent =
   | {
       type: 'reconnected';
       roomCode: string;
+      roomSessionId?: string;
       participant: Participant;
       participants: Participant[];
       mode: RoomMode;

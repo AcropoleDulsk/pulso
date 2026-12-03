@@ -47,6 +47,7 @@ export const es: TranslationDictionary = {
   },
   errors: {
     invalid_code: 'Código de sala inválido. Verifica los 8 caracteres (ej.: A7K9-M2P4).',
+    invalid_invite: 'Invitación inválida o incompleta. Pega el enlace completo o la invitación con secreto.',
     room_not_found: 'Sala no encontrada o ya expirada.',
     room_full: 'Esta sala 1:1 ya está ocupada por 2 participantes.',
     room_expired: 'Esta sala expiró o fue cerrada por el anfitrión.',

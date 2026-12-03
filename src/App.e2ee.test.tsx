@@ -22,7 +22,7 @@ function spyTransport(inner: RoomTransport) {
       sentEnvelopes.push(envelope);
       return inner.sendEncryptedMessage(envelope);
     },
-    sendKeyExchange: (publicKeyJwk, options?: { hasSecret?: boolean }) => {
+    sendKeyExchange: (publicKeyJwk, options) => {
       keyExchanges.push({ publicKeyJwk, options });
       return inner.sendKeyExchange(publicKeyJwk, options);
     },
