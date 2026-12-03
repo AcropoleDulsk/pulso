@@ -64,6 +64,8 @@ export interface TranslationDictionary {
     codeCopied: string;
     copyLink: string;
     linkCopied: string;
+    copyCompactInvite: string;
+    compactInviteCopied: string;
     share: string;
     participants: string;
     aboutRoom: string;
@@ -116,6 +118,9 @@ export interface TranslationDictionary {
   };
   e2ee: {
     protectedBadge: string;
+    verifiedBadge: string;
+    pendingBadge: string;
+    waitingBadge: string;
     verifyAction: string;
     sasTitle: string;
     sasDescription: string;
@@ -124,6 +129,19 @@ export interface TranslationDictionary {
     sasMismatchWarning: string;
     sasLinkSecretActive: string;
     sasManualModeHint: string;
+    sasConfirmButton: string;
+    sasRejectButton: string;
+    sasBothConfirmed: string;
+    pendingBanner: string;
+    waitingPeerSasConfirmation: string;
+    reopenSasModal: string;
+    composerWaitingPeer: string;
+    composerHandshaking: string;
+    composerAwaitingSas: string;
+    videoBlockedUntilSas: string;
+    mitmBlockedTitle: string;
+    mitmBlockedBody: string;
+    mitmBlockedAction: string;
     close: string;
   };
   inactivity: {

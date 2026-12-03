@@ -1,5 +1,6 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, ChevronLeft, Info, MessageSquare, RefreshCw, VideoOff, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ChevronLeft, Info, MessageSquare, RefreshCw, ShieldAlert, VideoOff, X } from 'lucide-react';
+import { buildCompactInvite, parseInviteUrl } from '../domain/inviteLink';
 import type {
   ConnectionStatus,
   EphemeralMessage,
@@ -16,6 +17,7 @@ import {
   DEFAULT_INACTIVITY_DURATION_MS,
   type InactivityAlertLevel,
 } from '../session/inactivityTimer';
+import type { E2eeState } from '../session/useRoomSession';
 import type { RemoteCallNoticeKind, VideoCallController } from '../session/useVideoCall';
 import { MessageComposer } from './MessageComposer';
 import { MessageList } from './MessageList';
@@ -34,7 +36,7 @@ interface RoomScreenProps {
   roomMode?: RoomMode;
   onionAddress?: string | null;
   runtimeInfo?: RuntimeInfo;
-  inviteUrl: string;
+  inviteUrl: string | null;
   connectionStatus?: ConnectionStatus;
   roomErrorCode?: RoomErrorCode | null;
   onDismissRoomError?: () => void;
@@ -46,11 +48,16 @@ interface RoomScreenProps {
   typingParticipantName?: string | null;
   sasCode: string | null;
   e2eeReady: boolean;
+  e2eeState: E2eeState;
+  localSasConfirmed: boolean;
+  peerSasConfirmed: boolean;
   hasLinkSecret: boolean;
   inactivityRemainingMs?: number;
   inactivityAlertLevel?: InactivityAlertLevel;
   onRenewActivity?: () => Promise<void>;
   onSendMessage: (text: string) => Promise<void>;
+  onConfirmSas: () => Promise<void>;
+  onRejectSas: () => Promise<void>;
   onTypingChange?: (isTyping: boolean) => void;
   onOpenSettings?: () => void;
   onLeaveRoom: () => Promise<void>;
@@ -73,11 +80,16 @@ export function RoomScreen({
   typingParticipantName,
   sasCode,
   e2eeReady,
+  e2eeState,
+  localSasConfirmed,
+  peerSasConfirmed,
   hasLinkSecret,
   inactivityRemainingMs = DEFAULT_INACTIVITY_DURATION_MS,
   inactivityAlertLevel = 'normal',
   onRenewActivity,
   onSendMessage,
+  onConfirmSas,
+  onRejectSas,
   onTypingChange,
   onOpenSettings,
   onLeaveRoom,
@@ -89,7 +101,7 @@ export function RoomScreen({
     runtimeInfo?.tunnelProvider === 'cloudflare' || !runtimeInfo?.tunnelProvider
       ? 'Cloudflare'
       : runtimeInfo.tunnelProvider;
-  const codeCopy = useCopyFeedback();
+  const compactCopy = useCopyFeedback();
   const linkCopy = useCopyFeedback();
   const onionCopy = useCopyFeedback();
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -99,10 +111,23 @@ export function RoomScreen({
   const [watermarkEnabled, setWatermarkEnabled] = useState(false);
   const [liveAnnouncement, setLiveAnnouncement] = useState('');
   const [leaveConfirmOpen, setLeaveConfirmOpen] = useState(false);
-  const [sasModalOpen, setSasModalOpen] = useState(false);
+  const [sasModalOpen, setSasModalOpen] = useState(() => e2eeState === 'awaiting_sas');
+  const prevE2eeStateRef = useRef<E2eeState>(e2eeState);
   const mobileSidebarButtonRef = useRef<HTMLButtonElement | null>(null);
   const mobileSidebarCloseRef = useRef<HTMLButtonElement | null>(null);
   const restoreDrawerFocusRef = useRef(true);
+
+  useEffect(() => {
+    const prev = prevE2eeStateRef.current;
+    prevE2eeStateRef.current = e2eeState;
+    if (e2eeState === 'awaiting_sas' && prev !== 'awaiting_sas') {
+      setSasModalOpen(true);
+    } else if (e2eeState === 'verified' && prev === 'awaiting_sas') {
+      setSasModalOpen(false);
+    } else if (e2eeState === 'waiting_peer' || e2eeState === 'mitm_blocked') {
+      setSasModalOpen(false);
+    }
+  }, [e2eeState]);
 
   if (mobileSidebarOpen) {
     restoreDrawerFocusRef.current = true;
@@ -118,12 +143,33 @@ export function RoomScreen({
     },
   );
 
-  const handleCopyCode = () => codeCopy.triggerCopy(roomCode);
-  const handleCopyLink = () => linkCopy.triggerCopy(inviteUrl);
+  const parsedInvite = inviteUrl ? parseInviteUrl(inviteUrl) : null;
+  const compactInvite =
+    parsedInvite?.secretKey ? buildCompactInvite(roomCode, parsedInvite.secretKey) : null;
+  const canCopyInvite = Boolean(inviteUrl);
+
+  const handleCopyCompactInvite = () => {
+    if (!compactInvite) return;
+    compactCopy.triggerCopy(compactInvite);
+  };
+  const handleCopyLink = () => {
+    if (!inviteUrl) return;
+    linkCopy.triggerCopy(inviteUrl);
+  };
   const handleCopyOnion = () => {
     if (!onionAddress) return;
     onionCopy.triggerCopy(onionAddress);
   };
+
+  const composerDisabled = e2eeState !== 'verified';
+  const composerDisabledPlaceholder =
+    e2eeState === 'waiting_peer'
+      ? t.e2ee.composerWaitingPeer
+      : e2eeState === 'handshaking'
+        ? t.e2ee.composerHandshaking
+        : e2eeState === 'awaiting_sas'
+          ? t.e2ee.composerAwaitingSas
+          : undefined;
 
   const remoteParticipant = participants.find((p) => p.id !== localParticipant.id);
   const remoteName = remoteParticipant?.displayName ?? t.defaultGuestName;
@@ -179,10 +225,11 @@ export function RoomScreen({
           localParticipantId={localParticipant.id}
           messages={messages}
           typingParticipantName={typingParticipantName}
-          copiedCode={codeCopy.copied}
+          canCopyInvite={canCopyInvite}
+          copiedCompactInvite={compactCopy.copied}
           copiedLink={linkCopy.copied}
           copiedOnion={onionCopy.copied}
-          onCopyCode={handleCopyCode}
+          onCopyCompactInvite={compactInvite ? handleCopyCompactInvite : undefined}
           onShareLink={handleCopyLink}
           onCopyOnion={handleCopyOnion}
         />
@@ -191,6 +238,8 @@ export function RoomScreen({
         onSendMessage={onSendMessage}
         onTypingChange={onTypingChange}
         compact={isHybridLayout || isFocusLayout}
+        disabled={composerDisabled}
+        disabledPlaceholder={composerDisabledPlaceholder}
       />
     </>
   );
@@ -205,13 +254,13 @@ export function RoomScreen({
         onionAddress={onionAddress}
         localParticipant={localParticipant}
         participants={participants}
-        copiedCode={codeCopy.copied}
         copiedLink={linkCopy.copied}
+        canCopyInvite={canCopyInvite}
         e2eeReady={e2eeReady}
+        e2eeState={e2eeState}
         inactivityRemainingMs={inactivityRemainingMs}
         inactivityAlertLevel={inactivityAlertLevel}
         onRenewActivity={onRenewActivity ? () => void onRenewActivity() : undefined}
-        onCopyCode={handleCopyCode}
         onCopyLink={handleCopyLink}
         onOpenSas={() => setSasModalOpen(true)}
         onOpenSettings={handleOpenSettings}
@@ -226,14 +275,14 @@ export function RoomScreen({
           tunnelProvider={runtimeInfo?.tunnelProvider}
           connectionStatus={connectionStatus}
           participants={participants}
-          copiedCode={codeCopy.copied}
           copiedLink={linkCopy.copied}
+          canCopyInvite={canCopyInvite}
           isCallActive={isCallActive}
           onStartVideoCall={!isTorMode && videoCall ? () => void videoCall.openPreview() : undefined}
           e2eeReady={e2eeReady}
+          e2eeState={e2eeState}
           inactivityRemainingMs={inactivityRemainingMs}
           inactivityAlertLevel={inactivityAlertLevel}
-          onCopyCode={handleCopyCode}
           onCopyLink={handleCopyLink}
           onOpenSas={() => setSasModalOpen(true)}
           onOpenSettings={handleOpenSettings}
@@ -242,6 +291,31 @@ export function RoomScreen({
           onToggleMobileSidebar={() => setMobileSidebarOpen((prev) => !prev)}
           mobileSidebarButtonRef={mobileSidebarButtonRef}
         />
+
+        {e2eeState === 'awaiting_sas' && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-sas-pending-banner="true"
+            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 px-4 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>
+                {localSasConfirmed && !peerSasConfirmed
+                  ? t.e2ee.waitingPeerSasConfirmation
+                  : t.e2ee.pendingBanner}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSasModalOpen(true)}
+              className="shrink-0 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
+            >
+              {t.e2ee.reopenSasModal}
+            </button>
+          </div>
+        )}
 
         {isTunnelActive && (
           <div
@@ -537,13 +611,13 @@ export function RoomScreen({
               onionAddress={onionAddress}
               localParticipant={localParticipant}
               participants={participants}
-              copiedCode={codeCopy.copied}
               copiedLink={linkCopy.copied}
+              canCopyInvite={canCopyInvite}
               e2eeReady={e2eeReady}
+              e2eeState={e2eeState}
               inactivityRemainingMs={inactivityRemainingMs}
               inactivityAlertLevel={inactivityAlertLevel}
               onRenewActivity={onRenewActivity ? () => void onRenewActivity() : undefined}
-              onCopyCode={handleCopyCode}
               onCopyLink={() => {
                 handleCopyLink();
                 setMobileSidebarOpen(false);
@@ -604,6 +678,11 @@ export function RoomScreen({
         open={sasModalOpen}
         sasCode={sasCode}
         hasLinkSecret={hasLinkSecret}
+        e2eeState={e2eeState}
+        localSasConfirmed={localSasConfirmed}
+        peerSasConfirmed={peerSasConfirmed}
+        onConfirmSas={onConfirmSas}
+        onRejectSas={onRejectSas}
         onClose={() => setSasModalOpen(false)}
       />
 

@@ -18,10 +18,11 @@ interface MessageListProps {
   localParticipantId: string;
   messages: EphemeralMessage[];
   typingParticipantName?: string | null;
-  copiedCode: boolean;
+  canCopyInvite?: boolean;
+  copiedCompactInvite?: boolean;
   copiedLink: boolean;
   copiedOnion?: boolean;
-  onCopyCode: () => void;
+  onCopyCompactInvite?: () => void;
   onShareLink: () => void;
   onCopyOnion?: () => void;
 }
@@ -55,10 +56,11 @@ export function MessageList({
   localParticipantId,
   messages,
   typingParticipantName,
-  copiedCode,
+  canCopyInvite = true,
+  copiedCompactInvite = false,
   copiedLink,
   copiedOnion = false,
-  onCopyCode,
+  onCopyCompactInvite,
   onShareLink,
   onCopyOnion,
 }: MessageListProps) {
@@ -161,43 +163,49 @@ export function MessageList({
               </p>
             )}
 
-            <div className="mt-5 grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={onCopyCode}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-[#2E3248] bg-white dark:bg-[#1B1D2C] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3.5 py-2.5 text-sm font-medium text-[#111827] dark:text-slate-100 transition cursor-pointer"
-              >
-                {copiedCode ? (
-                  <>
-                    <Check className="h-4 w-4 text-[#22C55E]" />
-                    <span>{t.room.codeCopied}</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-4 w-4 text-slate-500 dark:text-slate-400" />
-                    <span>{t.room.copyCode}</span>
-                  </>
+            {canCopyInvite && (
+              <div className="mt-5 grid grid-cols-2 gap-3">
+                {onCopyCompactInvite && (
+                  <button
+                    type="button"
+                    onClick={onCopyCompactInvite}
+                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-[#2E3248] bg-white dark:bg-[#1B1D2C] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3.5 py-2.5 text-sm font-medium text-[#111827] dark:text-slate-100 transition cursor-pointer"
+                  >
+                    {copiedCompactInvite ? (
+                      <>
+                        <Check className="h-4 w-4 text-[#22C55E]" />
+                        <span>{t.room.compactInviteCopied}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                        <span>{t.room.copyCompactInvite}</span>
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
 
-              <button
-                type="button"
-                onClick={onShareLink}
-                className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-[#2E3248] bg-white dark:bg-[#1B1D2C] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3.5 py-2.5 text-sm font-medium text-[#111827] dark:text-slate-100 transition cursor-pointer"
-              >
-                {copiedLink ? (
-                  <>
-                    <Check className="h-4 w-4 text-[#22C55E]" />
-                    <span>{t.room.linkCopied}</span>
-                  </>
-                ) : (
-                  <>
-                    <Share2 className="h-4 w-4 text-[#5B3DF5] dark:text-[#818CF8]" />
-                    <span>{t.room.share}</span>
-                  </>
-                )}
-              </button>
-            </div>
+                <button
+                  type="button"
+                  onClick={onShareLink}
+                  className={`inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-[#2E3248] bg-white dark:bg-[#1B1D2C] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3.5 py-2.5 text-sm font-medium text-[#111827] dark:text-slate-100 transition cursor-pointer ${
+                    onCopyCompactInvite ? '' : 'col-span-2'
+                  }`}
+                >
+                  {copiedLink ? (
+                    <>
+                      <Check className="h-4 w-4 text-[#22C55E]" />
+                      <span>{t.room.linkCopied}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Share2 className="h-4 w-4 text-[#5B3DF5] dark:text-[#818CF8]" />
+                      <span>{t.room.share}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
 
             <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />

@@ -55,6 +55,17 @@ describe('i18n core utilities', () => {
       expect(dict.tunnel.badge('Cloudflare')).toContain('Cloudflare');
       expect(dict.tunnel.transparencyNotice('Cloudflare')).toContain('Cloudflare');
       expect(dict.messages.typingIndicator('Ana').length).toBeGreaterThan(0);
+      expect(dict.room.copyCompactInvite.length).toBeGreaterThan(0);
+      expect(dict.room.compactInviteCopied.length).toBeGreaterThan(0);
+      expect(dict.e2ee.verifiedBadge.length).toBeGreaterThan(0);
+      expect(dict.e2ee.pendingBadge.length).toBeGreaterThan(0);
+      expect(dict.e2ee.waitingBadge.length).toBeGreaterThan(0);
+      expect(dict.e2ee.sasConfirmButton.length).toBeGreaterThan(0);
+      expect(dict.e2ee.sasRejectButton.length).toBeGreaterThan(0);
+      expect(dict.e2ee.pendingBanner.length).toBeGreaterThan(0);
+      expect(dict.e2ee.mitmBlockedTitle.length).toBeGreaterThan(0);
+      expect(dict.e2ee.mitmBlockedBody.length).toBeGreaterThan(0);
+      expect(dict.e2ee.mitmBlockedAction.length).toBeGreaterThan(0);
     }
 
     expect(getDictionary('pt-br').tunnel.transparencyNotice('Cloudflare')).toMatch(

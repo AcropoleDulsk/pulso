@@ -5,6 +5,7 @@ import { App } from './App';
 import { parseInviteUrl } from './domain/inviteLink';
 import type { RuntimeInfo } from './domain/types';
 import { FakeMediaPort } from './media/FakeMediaPort';
+import { confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
 
 describe('Tunnel publicOrigin invite link generation & reactive updates', () => {
@@ -228,13 +229,16 @@ describe('Tunnel transparency badge & notice for Host and Guest', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const codeMatch = host.getAllByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), codeMatch);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     for (const participant of [host, guest]) {
       expect(participant.getByText(/túnel cloudflare/i)).toBeInTheDocument();
@@ -338,13 +342,16 @@ describe('NAT/firewall friendly notice when TURN is not configured', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const codeMatch = host.getAllByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), codeMatch);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     await user.click(host.getByRole('button', { name: /iniciar chamada de vídeo/i }));
     const dialog = await host.findByRole('dialog');
@@ -387,12 +394,28 @@ describe('NAT/firewall friendly notice when TURN is not configured', () => {
         runtimeInfo={{ runtimeMode: 'normal', turnConfigured: true }}
       />,
     );
+    const guestView = render(
+      <App
+        transport={hub.createTransport()}
+        mediaPort={new FakeMediaPort()}
+        initialLocale="en"
+        runtimeInfo={{ runtimeMode: 'normal', turnConfigured: true }}
+      />,
+    );
     const host = within(hostView.container);
+    const guest = within(guestView.container);
 
     await user.click(host.getByRole('button', { name: /create new room/i }));
     await waitFor(() => {
       expect(host.getByText(/your room has been created!/i)).toBeInTheDocument();
     });
+
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/invite link or code/i));
+    await user.paste(inviteUrl);
+    await user.click(guest.getByRole('button', { name: /join room/i }));
+
+    await confirmMutualSas(user, host, guest);
 
     await user.click(host.getByRole('button', { name: /start video call/i }));
     const dialog = await host.findByRole('dialog');
@@ -458,15 +481,16 @@ describe('NAT/firewall friendly notice when TURN is not configured', () => {
       );
       const host = within(hostView.container);
       await user.click(host.getByRole('button', { name: c.createBtn }));
-      const code = await waitFor(() =>
-        host.getAllByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/)[0].textContent!.trim(),
-      );
+      await waitFor(() => {
+        expect(host.getAllByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/)[0]).toBeInTheDocument();
+      });
+      const inviteUrl = await copyHostInviteUrl(user, host);
 
       const guestView = render(
         <App
           transport={hub.createTransport()}
           mediaPort={guestMedia}
-          initialUrl={`https://i18n-tunnel.trycloudflare.com/?room=${code}#k=linkSecret123`}
+          initialUrl={inviteUrl}
           initialLocale={c.locale}
           runtimeInfo={runtime}
         />,
@@ -477,6 +501,8 @@ describe('NAT/firewall friendly notice when TURN is not configured', () => {
         expect(guest.getByText(c.badge)).toBeInTheDocument();
       });
       expect(guest.getByRole('note')).toHaveTextContent(c.notice);
+
+      await confirmMutualSas(user, host, guest);
 
       await user.click(guest.getByRole('button', { name: c.startCall }));
       const dialog = await guest.findByRole('dialog');

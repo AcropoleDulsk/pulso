@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import {
   assertServerLogsZeroTrace,
   assertZeroTrace,
+  confirmMutualSas,
   createIsolatedContext,
   createRoomAndGetInviteUrl,
   joinRoomViaInviteUrl,
@@ -30,6 +31,8 @@ test.describe('PULSO Phase 1 Regression Suite (Production Fastify)', () => {
       const guestPage = await joinRoomViaInviteUrl(guestContext, created.inviteUrl);
       await expect(hostPage.locator('header').getByText('2 pessoas online')).toBeVisible();
 
+      const sasCode = await confirmMutualSas(hostPage, guestPage);
+
       const guestComposer = guestPage.getByLabel('Mensagem efêmera', { exact: true });
       await guestComposer.fill(guestMsg);
       await expect(hostPage.getByText('Visitante está digitando…')).toBeVisible();
@@ -50,24 +53,10 @@ test.describe('PULSO Phase 1 Regression Suite (Production Fastify)', () => {
         guestPage.getByRole('log', { name: 'Mensagens efêmeras' }).getByText(hostMsg),
       ).toBeVisible();
 
-      await hostPage.getByRole('button', { name: 'Verificar código SAS' }).click();
-      await guestPage.getByRole('button', { name: 'Verificar código SAS' }).click();
-
+      await hostPage.getByRole('button', { name: 'Autenticado ponta a ponta' }).click();
       const hostDialog = hostPage.getByRole('dialog', { name: 'Verificação mútua (SAS)' });
-      const guestDialog = guestPage.getByRole('dialog', { name: 'Verificação mútua (SAS)' });
-
-      const hostSasText = await hostDialog
-        .getByText(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/)
-        .textContent();
-      const guestSasText = await guestDialog
-        .getByText(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/)
-        .textContent();
-
-      expect(hostSasText?.trim()).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
-      expect(hostSasText?.trim()).toBe(guestSasText?.trim());
-
+      await expect(hostDialog.getByText(sasCode)).toBeVisible();
       await hostDialog.getByRole('button', { name: 'Fechar' }).click();
-      await guestDialog.getByRole('button', { name: 'Fechar' }).click();
 
       await assertZeroTrace(hostPage);
       await assertZeroTrace(guestPage);
@@ -140,13 +129,13 @@ test.describe('PULSO Phase 1 Regression Suite (Production Fastify)', () => {
   }) => {
     const server = await spawnProductionServer();
     const context = await createIsolatedContext(browser);
+    const guestContext = await createIsolatedContext(browser);
 
     try {
       const page = await context.newPage();
-      await page.goto(server.baseUrl);
-
-      await page.getByRole('button', { name: 'Criar nova sala' }).click();
-      await expect(page.getByText('Sua sala foi criada!')).toBeVisible();
+      const created = await createRoomAndGetInviteUrl(page, server.baseUrl);
+      const guestPage = await joinRoomViaInviteUrl(guestContext, created.inviteUrl);
+      await confirmMutualSas(page, guestPage);
 
       const startCallButton = page.locator('header').getByRole('button', {
         name: 'Iniciar chamada de vídeo',
@@ -198,6 +187,7 @@ test.describe('PULSO Phase 1 Regression Suite (Production Fastify)', () => {
       await assertZeroTrace(page);
     } finally {
       await context.close();
+      await guestContext.close();
       await server.stop();
     }
 
@@ -222,6 +212,7 @@ test.describe('PULSO Phase 1 Regression Suite (Production Fastify)', () => {
       roomCode = created.roomCode;
 
       const guestPage = await joinRoomViaInviteUrl(guestContext, created.inviteUrl);
+      await confirmMutualSas(hostPage, guestPage);
 
       const hostComposer = hostPage.getByLabel('Mensagem efêmera', { exact: true });
       await hostComposer.fill(secretMessage);
@@ -287,6 +278,7 @@ test.describe('PULSO Phase 1 Regression Suite (Production Fastify)', () => {
 
       const desktopGuest = await joinRoomViaInviteUrl(desktopGuestContext, created.inviteUrl);
       await expect(mobileHost.locator('header').getByText('2 pessoas online')).toBeVisible();
+      await confirmMutualSas(mobileHost, desktopGuest);
 
       await expect(mobileHost.locator('aside[aria-label="Barra lateral da sala"]')).toBeHidden();
       const openDrawerBtn = mobileHost.getByRole('button', { name: 'Abrir painel da sala' });

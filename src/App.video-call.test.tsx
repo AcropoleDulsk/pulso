@@ -4,12 +4,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { TransportEvent } from './domain/types';
 import { FakeMediaPort } from './media/FakeMediaPort';
+import { confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
 import type { RoomTransport } from './transport/RoomTransport';
 
 async function setupConnectedPair(options?: {
   hostMedia?: FakeMediaPort;
   guestMedia?: FakeMediaPort;
+  confirmSas?: boolean;
 }) {
   const user = userEvent.setup();
   const hub = new InMemoryTransportHub();
@@ -41,9 +43,10 @@ async function setupConnectedPair(options?: {
     expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
   });
 
-  const codeMatch = host.getAllByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/)[0].textContent!.trim();
+  const inviteUrl = await copyHostInviteUrl(user, host);
 
-  await user.type(guest.getByLabelText(/código da sala/i), codeMatch);
+  await user.click(guest.getByLabelText(/link ou convite da sala/i));
+  await user.paste(inviteUrl);
   await user.type(guest.getByLabelText(/seu nome/i), 'João Silva');
   await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
@@ -51,6 +54,10 @@ async function setupConnectedPair(options?: {
     expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
   });
+
+  if (options?.confirmSas !== false) {
+    await confirmMutualSas(user, host, guest);
+  }
 
   return { user, host, guest, hostMedia, guestMedia, hostView, guestView };
 }
@@ -297,12 +304,27 @@ describe('Video Call flow (Normal Mode)', () => {
         initialLocale="en"
       />,
     );
+    const guestView = render(
+      <App
+        transport={hub.createTransport()}
+        mediaPort={new FakeMediaPort()}
+        initialLocale="en"
+      />,
+    );
     const host = within(hostView.container);
+    const guest = within(guestView.container);
 
     await user.click(host.getByRole('button', { name: /create new room/i }));
     await waitFor(() => {
       expect(host.getByText(/your room has been created!/i)).toBeInTheDocument();
     });
+
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/invite link or code/i));
+    await user.paste(inviteUrl);
+    await user.click(guest.getByRole('button', { name: /join room/i }));
+
+    await confirmMutualSas(user, host, guest);
 
     await user.click(host.getByRole('button', { name: /start video call/i }));
     const dialog = await host.findByRole('dialog', { name: /camera & mic preview/i });
@@ -344,6 +366,10 @@ describe('Video Call flow (Normal Mode)', () => {
       leaveRoom: () => baseTransport.leaveRoom(),
       sendEncryptedMessage: (e) => baseTransport.sendEncryptedMessage(e),
       sendKeyExchange: (k, o) => baseTransport.sendKeyExchange(k, o),
+      sendKeyConfirm: (p) => baseTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p) => baseTransport.sendSasConfirm!(p),
+      sendSasReject: (p) => baseTransport.sendSasReject!(p),
+      sendRekeyExchange: (p) => baseTransport.sendRekeyExchange!(p),
       setTyping: (t) => baseTransport.setTyping(t),
       sendCallSignal: (s) => baseTransport.sendCallSignal(s),
       notifyActivity: () => baseTransport.notifyActivity(),

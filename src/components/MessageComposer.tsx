@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type FormEvent,
@@ -14,12 +15,16 @@ interface MessageComposerProps {
   onSendMessage: (text: string) => Promise<void>;
   onTypingChange?: (isTyping: boolean) => void;
   compact?: boolean;
+  disabled?: boolean;
+  disabledPlaceholder?: string;
 }
 
 export function MessageComposer({
   onSendMessage,
   onTypingChange,
   compact = false,
+  disabled = false,
+  disabledPlaceholder,
 }: MessageComposerProps) {
   const { t } = useI18n();
   const [draft, setDraft] = useState('');
@@ -34,9 +39,16 @@ export function MessageComposer({
     setAttachmentNoticeOpen(false);
   });
 
+  useEffect(() => {
+    if (!disabled) return;
+    setDraft('');
+    setEmojiOpen(false);
+    setAttachmentNoticeOpen(false);
+  }, [disabled]);
+
   const submitCurrentDraft = async () => {
     const trimmed = draft.trim();
-    if (!trimmed || sending) return;
+    if (disabled || !trimmed || sending) return;
 
     setSending(true);
     setDraft('');
@@ -98,15 +110,21 @@ export function MessageComposer({
           ref={textareaRef}
           aria-label={t.messages.composerAriaLabel}
           rows={1}
-          placeholder={t.messages.composerPlaceholder}
+          disabled={disabled}
+          placeholder={
+            disabled && disabledPlaceholder
+              ? disabledPlaceholder
+              : t.messages.composerPlaceholder
+          }
           value={draft}
           onChange={(e) => {
+            if (disabled) return;
             const nextValue = e.target.value;
             setDraft(nextValue);
             onTypingChange?.(nextValue.trim().length > 0);
           }}
           onKeyDown={handleKeyDown}
-          className="min-w-0 flex-1 self-center resize-none bg-transparent py-1.5 text-sm leading-5 text-[#111827] dark:text-slate-100 placeholder:truncate placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none max-h-32"
+          className="min-w-0 flex-1 self-center resize-none bg-transparent py-1.5 text-sm leading-5 text-[#111827] dark:text-slate-100 placeholder:truncate placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 max-h-32"
         />
 
         {attachmentNoticeOpen && (
@@ -147,30 +165,34 @@ export function MessageComposer({
 
         <button
           type="button"
+          disabled={disabled}
           aria-label={t.messages.attachmentLabel}
           aria-expanded={attachmentNoticeOpen}
           aria-haspopup="dialog"
           title={t.messages.attachmentLabel}
           onClick={() => {
+            if (disabled) return;
             setAttachmentNoticeOpen((prev) => !prev);
             setEmojiOpen(false);
           }}
-          className="inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-[#2B2F45] hover:text-[#111827] dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
+          className="inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-[#2B2F45] hover:text-[#111827] dark:hover:text-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
         >
           <Paperclip className="h-4 w-4" aria-hidden="true" />
         </button>
 
         <button
           type="button"
+          disabled={disabled}
           aria-label={t.messages.emojiPickerLabel}
           aria-expanded={emojiOpen}
           aria-haspopup="dialog"
           title={t.messages.emojiPickerLabel}
           onClick={() => {
+            if (disabled) return;
             setEmojiOpen((prev) => !prev);
             setAttachmentNoticeOpen(false);
           }}
-          className="inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-[#2B2F45] hover:text-[#111827] dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
+          className="inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl text-slate-500 dark:text-slate-400 hover:bg-slate-200/70 dark:hover:bg-[#2B2F45] hover:text-[#111827] dark:hover:text-slate-100 disabled:opacity-40 disabled:cursor-not-allowed transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
         >
           <Smile className="h-4 w-4" aria-hidden="true" />
         </button>
@@ -178,8 +200,8 @@ export function MessageComposer({
         <button
           type="submit"
           aria-label={t.messages.sendAriaLabel}
-          disabled={!draft.trim() || sending}
-          className="inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl bg-[#5B3DF5] hover:bg-[#4E32D9] dark:hover:bg-[#6344F5] disabled:opacity-40 text-white transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
+          disabled={disabled || !draft.trim() || sending}
+          className="inline-flex h-11 w-11 sm:h-9 sm:w-9 shrink-0 items-center justify-center rounded-xl bg-[#5B3DF5] hover:bg-[#4E32D9] dark:hover:bg-[#6344F5] disabled:opacity-40 disabled:cursor-not-allowed text-white transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
         >
           <Send className="h-4 w-4" />
         </button>

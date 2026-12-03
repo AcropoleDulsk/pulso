@@ -2,7 +2,6 @@ import { useRef, useState } from 'react';
 import {
   Check,
   Clock,
-  Copy,
   Globe,
   Link2,
   Lock,
@@ -11,6 +10,7 @@ import {
   Moon,
   MoreVertical,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Video,
@@ -24,6 +24,7 @@ import {
   formatInactivityDisplay,
   type InactivityAlertLevel,
 } from '../session/inactivityTimer';
+import type { E2eeState } from '../session/useRoomSession';
 import { useTheme } from '../theme/ThemeContext';
 
 interface RoomHeaderProps {
@@ -33,14 +34,14 @@ interface RoomHeaderProps {
   tunnelProvider?: RuntimeInfo['tunnelProvider'];
   connectionStatus?: ConnectionStatus;
   participants: Participant[];
-  copiedCode: boolean;
   copiedLink: boolean;
+  canCopyInvite?: boolean;
   isCallActive?: boolean;
   onStartVideoCall?: () => void;
   e2eeReady: boolean;
+  e2eeState?: E2eeState;
   inactivityRemainingMs?: number;
   inactivityAlertLevel?: InactivityAlertLevel;
-  onCopyCode: () => void;
   onCopyLink: () => void;
   onOpenSas: () => void;
   onOpenSettings?: () => void;
@@ -57,14 +58,14 @@ export function RoomHeader({
   tunnelProvider,
   connectionStatus,
   participants,
-  copiedCode,
   copiedLink,
+  canCopyInvite = true,
   isCallActive = false,
   onStartVideoCall,
   e2eeReady,
+  e2eeState,
   inactivityRemainingMs = DEFAULT_INACTIVITY_DURATION_MS,
   inactivityAlertLevel = 'normal',
-  onCopyCode,
   onCopyLink,
   onOpenSas,
   onOpenSettings,
@@ -78,6 +79,36 @@ export function RoomHeader({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const isTorMode = roomMode === 'tor';
+  const resolvedE2eeState: E2eeState = e2eeState ?? (e2eeReady ? 'verified' : 'waiting_peer');
+  const isSasVerified = resolvedE2eeState === 'verified';
+  const isVideoBlocked = isTorMode || !isSasVerified;
+
+  const e2eeBadge = isSasVerified
+    ? {
+        label: t.e2ee.verifiedBadge,
+        pillClass:
+          'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300',
+        iconClass: 'text-emerald-600 dark:text-emerald-400',
+        isPending: false,
+      }
+    : resolvedE2eeState === 'awaiting_sas'
+      ? {
+          label: t.e2ee.pendingBadge,
+          pillClass:
+            'border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 hover:bg-amber-100/80 dark:hover:bg-amber-500/20 text-amber-800 dark:text-amber-200',
+          iconClass: 'text-amber-600 dark:text-amber-400',
+          isPending: true,
+        }
+      : {
+          label:
+            resolvedE2eeState === 'handshaking'
+              ? t.entry.connecting
+              : t.e2ee.waitingBadge,
+          pillClass:
+            'border-slate-200 dark:border-[#2E3248] bg-white dark:bg-[#232638] hover:bg-slate-50 dark:hover:bg-[#2B2F45] text-slate-600 dark:text-slate-300',
+          iconClass: 'text-slate-400 dark:text-slate-400',
+          isPending: false,
+        };
 
   const isDark = theme === 'dark';
   const themeAriaLabel = isDark ? t.theme.switchToLight : t.theme.switchToDark;
@@ -156,19 +187,6 @@ export function RoomHeader({
             <h1 className="font-mono-tabular text-sm sm:text-lg font-bold tracking-wider text-[#111827] dark:text-slate-50 truncate">
               {roomCode}
             </h1>
-            <button
-              type="button"
-              onClick={onCopyCode}
-              aria-label={t.room.copyCodeHeader}
-              title={t.room.copyCode}
-              className="inline-flex h-9 w-9 sm:h-auto sm:w-auto items-center justify-center rounded-lg p-1.5 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-[#232638] hover:text-[#111827] dark:hover:text-slate-100 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
-            >
-              {copiedCode ? (
-                <Check className="h-4 w-4 text-[#22C55E]" />
-              ) : (
-                <Copy className="h-4 w-4" />
-              )}
-            </button>
           </div>
           <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 mt-0.5 flex-wrap">
             <span className="inline-flex items-center gap-1.5">
@@ -218,19 +236,25 @@ export function RoomHeader({
         {(isTorMode || onStartVideoCall) && (
           <button
             type="button"
-            disabled={isTorMode}
-            aria-disabled={isTorMode ? 'true' : undefined}
+            disabled={isVideoBlocked}
+            aria-disabled={isVideoBlocked ? 'true' : undefined}
             aria-describedby={isTorMode ? 'tor-video-blocked-notice' : undefined}
             onClick={() => {
-              if (!isTorMode && !isCallActive && onStartVideoCall) {
+              if (!isVideoBlocked && !isCallActive && onStartVideoCall) {
                 onStartVideoCall();
               }
             }}
             aria-label={t.videoCall.startCall}
-            aria-pressed={isTorMode ? false : isCallActive}
-            title={isTorMode ? t.videoCall.torBlockedNotice : t.videoCall.startCall}
-            className={`inline-flex h-11 w-11 sm:h-auto sm:w-auto items-center justify-center rounded-xl border p-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5] ${
+            aria-pressed={isVideoBlocked ? false : isCallActive}
+            title={
               isTorMode
+                ? t.videoCall.torBlockedNotice
+                : !isSasVerified
+                  ? t.e2ee.videoBlockedUntilSas
+                  : t.videoCall.startCall
+            }
+            className={`inline-flex h-11 w-11 sm:h-auto sm:w-auto items-center justify-center rounded-xl border p-2 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5] ${
+              isVideoBlocked
                 ? 'border-slate-200 dark:border-[#2E3248] bg-slate-100 dark:bg-[#1B1D2C] text-slate-400 dark:text-slate-500 opacity-60 cursor-not-allowed'
                 : isCallActive
                   ? 'border-[#5B3DF5] bg-[#5B3DF5] text-white shadow-sm cursor-pointer'
@@ -248,39 +272,35 @@ export function RoomHeader({
         <button
           type="button"
           onClick={onOpenSas}
-          aria-label={t.e2ee.protectedBadge}
+          data-e2ee-state={resolvedE2eeState}
+          aria-label={e2eeBadge.label}
           title={t.e2ee.verifyAction}
-          className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5] ${
-            e2eeReady
-              ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-              : 'border-slate-200 dark:border-[#2E3248] bg-white dark:bg-[#232638] hover:bg-slate-50 dark:hover:bg-[#2B2F45] text-slate-600 dark:text-slate-300'
-          }`}
+          className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5] ${e2eeBadge.pillClass}`}
         >
-          <ShieldCheck
-            className={`h-3.5 w-3.5 ${
-              e2eeReady
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-slate-400 dark:text-slate-400'
-            }`}
-            aria-hidden="true"
-          />
-          <span className="hidden md:inline">{t.e2ee.protectedBadge}</span>
+          {e2eeBadge.isPending ? (
+            <ShieldAlert className={`h-3.5 w-3.5 ${e2eeBadge.iconClass}`} aria-hidden="true" />
+          ) : (
+            <ShieldCheck className={`h-3.5 w-3.5 ${e2eeBadge.iconClass}`} aria-hidden="true" />
+          )}
+          <span className="hidden md:inline">{e2eeBadge.label}</span>
         </button>
 
-        <button
-          type="button"
-          onClick={onCopyLink}
-          className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-[#2E3248] bg-white dark:bg-[#232638] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
-        >
-          {copiedLink ? (
-            <Check className="h-3.5 w-3.5 text-[#22C55E]" />
-          ) : (
-            <Link2 className="h-3.5 w-3.5 text-[#5B3DF5] dark:text-[#818CF8]" />
-          )}
-          <span className="hidden sm:inline">
-            {copiedLink ? t.room.linkCopied : t.room.copyLink}
-          </span>
-        </button>
+        {canCopyInvite && (
+          <button
+            type="button"
+            onClick={onCopyLink}
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-[#2E3248] bg-white dark:bg-[#232638] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#5B3DF5]"
+          >
+            {copiedLink ? (
+              <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+            ) : (
+              <Link2 className="h-3.5 w-3.5 text-[#5B3DF5] dark:text-[#818CF8]" />
+            )}
+            <span className="hidden sm:inline">
+              {copiedLink ? t.room.linkCopied : t.room.copyLink}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -328,18 +348,20 @@ export function RoomHeader({
                 <span>{t.e2ee.verifyAction}</span>
               </button>
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  onCopyLink();
-                  setMenuOpen(false);
-                }}
-                className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2B2F45] transition cursor-pointer text-left"
-              >
-                <Link2 className="h-3.5 w-3.5 text-[#5B3DF5] dark:text-[#818CF8]" aria-hidden="true" />
-                <span>{copiedLink ? t.room.linkCopied : t.room.copyLink}</span>
-              </button>
+              {canCopyInvite && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onCopyLink();
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-[#2B2F45] transition cursor-pointer text-left"
+                >
+                  <Link2 className="h-3.5 w-3.5 text-[#5B3DF5] dark:text-[#818CF8]" aria-hidden="true" />
+                  <span>{copiedLink ? t.room.linkCopied : t.room.copyLink}</span>
+                </button>
+              )}
 
               {onOpenSettings && (
                 <button

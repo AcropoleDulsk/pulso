@@ -12,9 +12,9 @@ import {
   type E2eeInitResult,
   type E2eeSession,
 } from '../crypto/cipherPort';
-import { buildInviteUrl, parseInviteUrl } from '../domain/inviteLink';
+import { buildInviteUrl, parseInviteInput, parseInviteUrl } from '../domain/inviteLink';
 import { normalizeOnionAddress } from '../domain/onionAddress';
-import { formatRoomCode, generateRoomCode, isValidRoomCode } from '../domain/roomCode';
+import { generateRoomCode } from '../domain/roomCode';
 import type {
   ConnectionStatus,
   E2eeSuite,
@@ -1109,16 +1109,19 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
   );
 
   const joinRoom = useCallback(
-    async (rawCode: string, displayName?: string, secretKeyOverride?: string) => {
+    async (rawInput: string, displayName?: string, secretKeyOverride?: string) => {
       clearBrowserRoomUrl();
-      if (!isValidRoomCode(rawCode)) {
+      const parsed = parseInviteInput(rawInput);
+      if (!parsed) {
+        clearSecretKeyBytes();
         setErrorCode('invalid_code');
         setStatus('error');
         return;
       }
 
-      if (secretKeyOverride !== undefined) {
-        const decoded = decodeBase64UrlStrict(secretKeyOverride, INVITE_SECRET_BYTES);
+      const candidateSecret = secretKeyOverride ?? parsed.secretKey;
+      if (candidateSecret !== undefined) {
+        const decoded = decodeBase64UrlStrict(candidateSecret, INVITE_SECRET_BYTES);
         if (!decoded) {
           clearSecretKeyBytes();
           setErrorCode('invalid_invite');
@@ -1127,23 +1130,31 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
         }
         clearSecretKeyBytes();
         secretKeyBytesRef.current = decoded;
+        if (parsed.source === 'url') {
+          initialInviteModeRef.current = parsed.mode;
+          initialOnionRef.current = parsed.onionAddress ?? null;
+          setRoomMode(parsed.mode);
+          setOnionAddress(parsed.onionAddress ?? null);
+        }
+      } else if (!secretKeyBytesRef.current) {
+        clearSecretKeyBytes();
+        setErrorCode('invalid_invite');
+        setStatus('error');
+        return;
       }
 
       const fallbackName = options.defaultDisplayName ?? DEFAULT_DISPLAY_NAME;
       const cleanName = displayName?.trim() || fallbackName;
-      const formatted = formatRoomCode(rawCode);
       setE2eeStateSynced('waiting_peer');
       setErrorCode(null);
       setStatus('connecting');
 
-      const joinAuthKey = secretKeyBytesRef.current
-        ? await deriveJoinAuthKey(secretKeyBytesRef.current, formatted)
-        : undefined;
+      const joinAuthKey = await deriveJoinAuthKey(secretKeyBytesRef.current, parsed.roomCode);
 
       await transport.joinRoom({
-        roomCode: formatted,
+        roomCode: parsed.roomCode,
         displayName: cleanName,
-        ...(joinAuthKey ? { joinAuthKey } : {}),
+        joinAuthKey,
       });
     },
     [clearSecretKeyBytes, options.defaultDisplayName, setE2eeStateSynced, transport],
@@ -1215,7 +1226,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
   const setTyping = useCallback(
     (isTyping: boolean) => {
-      if (!roomCodeRef.current) return;
+      if (!roomCodeRef.current || e2eeStateRef.current !== 'verified') return;
 
       if (localTypingTimerRef.current) {
         clearTimeout(localTypingTimerRef.current);

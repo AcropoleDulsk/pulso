@@ -20,6 +20,17 @@ export interface ParsedInviteUrl {
   onionAddress?: string;
 }
 
+export interface ParsedInviteInput extends ParsedInviteUrl {
+  source: 'url' | 'compact' | 'code_only';
+}
+
+/**
+ * Builds a compact `<ROOM_CODE>.<secret_base64url>` invite string for manual paste.
+ */
+export function buildCompactInvite(roomCode: string, secretKey: string): string {
+  return `${formatRoomCode(roomCode)}.${secretKey.trim()}`;
+}
+
 /**
  * Builds an invite URL keeping any cryptographic secret solely inside the URL hash fragment.
  */
@@ -91,4 +102,51 @@ export function parseInviteUrl(rawUrl: string): ParsedInviteUrl | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Parses a pasted invite link (`?room=XXXX-XXXX#k=...`), compact invite (`XXXX-XXXX.<secret>`),
+ * or bare room code (`XXXX-XXXX`, flagged as `source: 'code_only'` without secret).
+ */
+export function parseInviteInput(rawInput: string): ParsedInviteInput | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  if (
+    trimmed.includes('://') ||
+    trimmed.includes('?room=') ||
+    trimmed.includes('/s/') ||
+    trimmed.includes('#k=')
+  ) {
+    const parsedUrl = parseInviteUrl(trimmed);
+    return parsedUrl ? { ...parsedUrl, source: 'url' } : null;
+  }
+
+  const dotIdx = trimmed.indexOf('.');
+  if (dotIdx > 0) {
+    const rawCode = trimmed.slice(0, dotIdx).trim();
+    const rawSecret = trimmed.slice(dotIdx + 1).trim();
+    if (!isValidRoomCode(rawCode) || !rawSecret) {
+      return null;
+    }
+    return {
+      roomCode: formatRoomCode(rawCode),
+      secretKey: rawSecret,
+      mode: 'normal',
+      source: 'compact',
+    };
+  }
+
+  if (isValidRoomCode(trimmed)) {
+    return {
+      roomCode: formatRoomCode(trimmed),
+      secretKey: undefined,
+      mode: 'normal',
+      source: 'code_only',
+    };
+  }
+
+  return null;
 }

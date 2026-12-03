@@ -13,7 +13,9 @@ import {
   Terminal,
   UserX,
 } from 'lucide-react';
-import { formatRoomCode, isValidRoomCode, normalizeRoomCode } from '../domain/roomCode';
+import { INVITE_SECRET_BYTES, isValidBase64UrlBytes } from '../../shared/joinAuth';
+import { parseInviteInput } from '../domain/inviteLink';
+import { formatRoomCode } from '../domain/roomCode';
 import type {
   ConnectionStatus,
   Locale,
@@ -77,19 +79,27 @@ export function EntryScreen({
     isConnecting ||
     isTorGuidanceInNormal ||
     (isTorRuntime && torStatus !== 'ready');
-  const normalizedLength = normalizeRoomCode(roomCodeInput).length;
-  const hasInvalidFormat =
-    touched && normalizedLength > 0 && !isValidRoomCode(roomCodeInput);
+  const trimmedInput = roomCodeInput.trim();
+  const parsedInput = trimmedInput.length > 0 ? parseInviteInput(trimmedInput) : null;
+  const hasInvalidFormat = touched && trimmedInput.length > 0 && parsedInput === null;
+  const hasIncompleteSecret =
+    touched &&
+    parsedInput !== null &&
+    (!parsedInput.secretKey || !isValidBase64UrlBytes(parsedInput.secretKey, INVITE_SECRET_BYTES));
 
   const visibleError =
     errorCode !== null
       ? t.errors[errorCode]
       : hasInvalidFormat
         ? t.errors.invalid_code
-        : null;
+        : hasIncompleteSecret
+          ? t.errors.invalid_invite
+          : null;
 
   const handleRoomCodeChange = (value: string) => {
-    setRoomCodeInput(formatRoomCode(value));
+    const trimmed = value.trim();
+    const looksLikeInvite = /[:/?#._=]/.test(trimmed) || trimmed.length > 15;
+    setRoomCodeInput(looksLikeInvite ? trimmed : formatRoomCode(value));
     if (errorCode) {
       onClearError();
     }
@@ -235,7 +245,7 @@ export function EntryScreen({
                   type="text"
                   inputMode="text"
                   autoComplete="off"
-                  autoCapitalize="characters"
+                  autoCapitalize="none"
                   spellCheck={false}
                   placeholder={t.entry.roomCodePlaceholder}
                   value={roomCodeInput}
@@ -243,7 +253,7 @@ export function EntryScreen({
                   onBlur={() => setTouched(true)}
                   disabled={isConnecting}
                   aria-invalid={visibleError ? 'true' : 'false'}
-                  className={`${FIELD_CLASS} font-mono-tabular px-4 py-3.5 text-center text-xl font-semibold tracking-[0.18em] placeholder:font-normal placeholder:tracking-[0.06em] placeholder:text-base aria-[invalid=true]:border-red-400`}
+                  className={`${FIELD_CLASS} font-mono-tabular px-4 py-3 text-sm font-medium tracking-normal placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-xs aria-[invalid=true]:border-red-400`}
                 />
               </div>
 
