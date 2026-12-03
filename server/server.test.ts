@@ -3,8 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { encodeBase64Url } from '../shared/joinAuth';
-import { WS_PROTOCOL_VERSION } from '../shared/protocol';
+import { E2EE_SUITE_V2, WS_PROTOCOL_VERSION } from '../shared/protocol';
 import { createE2eeSession } from '../src/crypto/e2eeSession';
 import { buildInviteUrl, parseInviteUrl } from '../src/domain/inviteLink';
 import type { TransportEvent } from '../src/domain/types';
@@ -187,38 +186,76 @@ describe('PULSO Fastify server HTTP + WebSocket integration', () => {
     expect(typingEvent.isTyping).toBe(true);
     expect(typingEvent.participantId).toBe(hostJoined.participant.id);
 
-    // E2EE key exchange over real WebSocket
+    // E2EE v2 (P256-MLKEM1024 + key_confirm + sas_confirm) over real WebSocket
     const hostE2ee = createE2eeSession({
       role: 'host',
       roomCode,
+      roomSessionId: hostJoined.roomSessionId!,
+      localParticipantId: hostJoined.participant.id,
       secretKey,
     });
     const guestE2ee = createE2eeSession({
       role: 'guest',
       roomCode,
-      secretKey: parsedInvite.secretKey,
+      roomSessionId: guestJoined.roomSessionId!,
+      localParticipantId: guestJoined.participant.id,
+      secretKey: parsedInvite.secretKey!,
     });
     cleanups.push(() => hostE2ee.destroy());
     cleanups.push(() => guestE2ee.destroy());
 
-    const hostPub = await hostE2ee.init();
-    const guestPub = await guestE2ee.init();
-    const dummyEk = encodeBase64Url(new Uint8Array(1568).fill(0x55));
-    const dummyCt = encodeBase64Url(new Uint8Array(1568).fill(0x66));
-
-    await host.transport.sendKeyExchange(hostPub, { mlkemEncapsulationKey: dummyEk });
-    await guest.transport.sendKeyExchange(guestPub, { mlkemCiphertext: dummyCt });
+    const hostInit = await hostE2ee.init();
+    await host.transport.sendKeyExchange(hostInit.publicKeyJwk, {
+      suite: hostInit.suite,
+      mlkemEncapsulationKey: hostInit.mlkemEncapsulationKey,
+    });
 
     const guestSawHostKey = await waitForEvent(guest.events, 'key_exchange');
-    const hostSawGuestKey = await waitForEvent(host.events, 'key_exchange');
+    const guestHs = await guestE2ee.completeKeyExchange({
+      peerParticipantId: guestSawHostKey.senderId,
+      suite: guestSawHostKey.suite ?? E2EE_SUITE_V2,
+      publicKeyJwk: guestSawHostKey.publicKeyJwk,
+      mlkemEncapsulationKey: guestSawHostKey.mlkemEncapsulationKey,
+    });
 
-    const hostSas = await hostE2ee.completeKeyExchange(hostSawGuestKey.publicKeyJwk, {
-      useSecretKey: true,
+    await guest.transport.sendKeyExchange(guestHs.responseKeyExchange!.publicKeyJwk, {
+      suite: guestHs.responseKeyExchange!.suite,
+      mlkemCiphertext: guestHs.responseKeyExchange!.mlkemCiphertext,
     });
-    const guestSas = await guestE2ee.completeKeyExchange(guestSawHostKey.publicKeyJwk, {
-      useSecretKey: true,
+    await guest.transport.sendKeyConfirm!({
+      epoch: guestHs.epoch,
+      macTag: guestHs.keyConfirmMacTag,
     });
+
+    const hostSawGuestKey = await waitForEvent(host.events, 'key_exchange');
+    const hostHs = await hostE2ee.completeKeyExchange({
+      peerParticipantId: hostSawGuestKey.senderId,
+      suite: hostSawGuestKey.suite ?? E2EE_SUITE_V2,
+      publicKeyJwk: hostSawGuestKey.publicKeyJwk,
+      mlkemCiphertext: hostSawGuestKey.mlkemCiphertext,
+    });
+    await host.transport.sendKeyConfirm!({
+      epoch: hostHs.epoch,
+      macTag: hostHs.keyConfirmMacTag,
+    });
+
+    const hostSawKc = await waitForEvent(host.events, 'key_confirm');
+    const guestSawKc = await waitForEvent(guest.events, 'key_confirm');
+    const hostSas = await hostE2ee.verifyKeyConfirm(hostSawKc.epoch, hostSawKc.macTag);
+    const guestSas = await guestE2ee.verifyKeyConfirm(guestSawKc.epoch, guestSawKc.macTag);
     expect(hostSas).toBe(guestSas);
+
+    const hostSasTag = await hostE2ee.confirmLocalSas();
+    const guestSasTag = await guestE2ee.confirmLocalSas();
+    await host.transport.sendSasConfirm!({ macTag: hostSasTag });
+    await guest.transport.sendSasConfirm!({ macTag: guestSasTag });
+
+    const hostSawSas = await waitForEvent(host.events, 'sas_confirm');
+    const guestSawSas = await waitForEvent(guest.events, 'sas_confirm');
+    expect(await hostE2ee.verifyPeerSasConfirm(hostSawSas.macTag, hostSawSas.senderId)).toBe(true);
+    expect(await guestE2ee.verifyPeerSasConfirm(guestSawSas.macTag, guestSawSas.senderId)).toBe(true);
+    expect(hostE2ee.isApplicationReady()).toBe(true);
+    expect(guestE2ee.isApplicationReady()).toBe(true);
 
     // Bidirectional encrypted messages
     const hostPlain = 'Mensagem secreta do anfitrião via WS';

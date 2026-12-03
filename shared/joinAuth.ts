@@ -112,9 +112,21 @@ export function buildJoinProofInput(
 
 /**
  * Derives the server-blind 256-bit `joinAuthKey` from the invite secret (`#k`) via HKDF-SHA256.
+ * Copies Uint8Array inputs into a disposable internal buffer so caller-owned buffers are never mutated.
  */
-export async function deriveJoinAuthKey(secretKey: string, roomCode: string): Promise<string> {
-  const secretKeyBytes = decodeBase64UrlStrict(secretKey, INVITE_SECRET_BYTES);
+export async function deriveJoinAuthKey(
+  secretKey: string | Uint8Array,
+  roomCode: string,
+): Promise<string> {
+  let secretKeyBytes: Uint8Array<ArrayBuffer> | null = null;
+  if (secretKey instanceof Uint8Array) {
+    if (secretKey.byteLength !== INVITE_SECRET_BYTES) {
+      throw new Error('Invalid invite secret');
+    }
+    secretKeyBytes = new Uint8Array(secretKey);
+  } else {
+    secretKeyBytes = decodeBase64UrlStrict(secretKey, INVITE_SECRET_BYTES);
+  }
   if (!secretKeyBytes) {
     throw new Error('Invalid invite secret');
   }

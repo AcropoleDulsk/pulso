@@ -24,6 +24,7 @@
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.7",
     "@fontsource/inter": "^5.2.0",
+    "@noble/post-quantum": "^0.7.1",
     "fastify": "^5.12.8",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",
