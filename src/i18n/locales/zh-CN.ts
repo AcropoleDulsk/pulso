@@ -62,6 +62,7 @@ export const zhCN: TranslationDictionary = {
     mediaConnectionFailed: '无法建立视频通话连接，您仍可继续发送阅后即焚消息。',
     mediaConnectionFailedNoTurn: 'P2P 视频通话被 NAT 或防火墙阻止（当前实例未配置 TURN 服务器）。您的文本阅后即焚消息仍可正常使用。',
     mediaDtlsFingerprintMismatch: '视频通话 DTLS 证书指纹校验失败（可能存在中间人篡改），出于安全考虑已立即终止通话。',
+    mediaE2eeUnsupported: '当前浏览器或安全上下文不支持在 Web Worker 中使用 RTCRtpScriptTransform 进行媒体端到端加密。视频通话已被安全阻止，您的阅后即焚消息仍受保护。',
     screenShareDenied: '屏幕共享已取消或未获授权。',
   },
   room: {
@@ -129,7 +130,7 @@ export const zhCN: TranslationDictionary = {
   },
   e2ee: {
     protectedBadge: '端到端加密',
-    verifiedBadge: '端到端已验证',
+    verifiedBadge: '阅后即焚消息 E2EE (PQ/T) · 端到端已验证',
     pendingBadge: '等待 SAS 核验',
     waitingBadge: '等待对方加入',
     verifyAction: '核验 SAS 安全码',
@@ -198,6 +199,11 @@ export const zhCN: TranslationDictionary = {
     peerMuted: (name) => `${name} 已静音`,
     peerCameraOff: (name) => `${name} 已关闭摄像头`,
     peerLeftCall: (name) => `${name} 已离开视频通话`,
+    mediaE2eeVerifiedBadge: '媒体 E2EE 已启用 + DTLS-SRTP',
+    mediaE2eeVerifyingBadge: '媒体 E2EE 已启用 · 正在验证 DTLS…',
+    mediaE2eeBlockedBadge: '媒体 E2EE 不可用（已阻止）',
+    previewMediaE2eeReady: '音视频与屏幕共享将在发送前于 Web Worker 中使用 AES-256-GCM 端到端加密，并配合 DTLS-SRTP 传输。',
+    previewMediaE2eeBlocked: '当前浏览器不支持 Web Worker 中的 RTCRtpScriptTransform，视频通话保持阻止状态（fail-closed）。',
   },
   torMode: {
     badge: 'Tor 模式',

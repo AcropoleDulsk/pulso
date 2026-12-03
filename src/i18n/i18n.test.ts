@@ -53,6 +53,12 @@ describe('i18n core utilities', () => {
       expect(dict.errors.mediaConnectionFailedNoTurn).toMatch(/NAT/i);
       expect(dict.errors.mediaConnectionFailedNoTurn).toMatch(/TURN/i);
       expect(dict.errors.mediaDtlsFingerprintMismatch.length).toBeGreaterThan(0);
+      expect(dict.errors.mediaE2eeUnsupported.length).toBeGreaterThan(0);
+      expect(dict.videoCall.mediaE2eeVerifiedBadge.length).toBeGreaterThan(0);
+      expect(dict.videoCall.mediaE2eeVerifyingBadge.length).toBeGreaterThan(0);
+      expect(dict.videoCall.mediaE2eeBlockedBadge.length).toBeGreaterThan(0);
+      expect(dict.videoCall.previewMediaE2eeReady.length).toBeGreaterThan(0);
+      expect(dict.videoCall.previewMediaE2eeBlocked.length).toBeGreaterThan(0);
       expect(dict.tunnel.badge('Cloudflare')).toContain('Cloudflare');
       expect(dict.tunnel.transparencyNotice('Cloudflare')).toContain('Cloudflare');
       expect(dict.messages.typingIndicator('Ana').length).toBeGreaterThan(0);

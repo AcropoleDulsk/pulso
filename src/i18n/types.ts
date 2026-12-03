@@ -52,6 +52,7 @@ export interface TranslationDictionary {
     mediaConnectionFailed: string;
     mediaConnectionFailedNoTurn: string;
     mediaDtlsFingerprintMismatch: string;
+    mediaE2eeUnsupported: string;
     screenShareDenied: string;
   };
   room: {
@@ -188,6 +189,11 @@ export interface TranslationDictionary {
     peerMuted: (name: string) => string;
     peerCameraOff: (name: string) => string;
     peerLeftCall: (name: string) => string;
+    mediaE2eeVerifiedBadge: string;
+    mediaE2eeVerifyingBadge: string;
+    mediaE2eeBlockedBadge: string;
+    previewMediaE2eeReady: string;
+    previewMediaE2eeBlocked: string;
   };
   torMode: {
     badge: string;

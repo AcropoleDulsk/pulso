@@ -62,6 +62,7 @@ export const en: TranslationDictionary = {
     mediaConnectionFailed: 'Could not establish the video call. You can continue exchanging ephemeral messages.',
     mediaConnectionFailedNoTurn: 'The P2P Video Call was blocked by NAT or firewall (no TURN server configured on this Instance). Your text Ephemeral Messages continue working normally.',
     mediaDtlsFingerprintMismatch: 'Video Call DTLS certificate verification failed (possible tampering). The Video Call was terminated for your security.',
+    mediaE2eeUnsupported: 'This browser or context does not support media E2EE via RTCRtpScriptTransform in a Web Worker. Video Call is blocked (fail-closed); Ephemeral Messages remain protected.',
     screenShareDenied: 'Screen sharing was cancelled or not authorized.',
   },
   room: {
@@ -129,7 +130,7 @@ export const en: TranslationDictionary = {
   },
   e2ee: {
     protectedBadge: 'End-to-end encrypted',
-    verifiedBadge: 'End-to-end authenticated',
+    verifiedBadge: 'Messages E2EE (PQ/T) · End-to-end authenticated',
     pendingBadge: 'SAS verification pending',
     waitingBadge: 'Waiting for participant',
     verifyAction: 'Verify SAS code',
@@ -198,6 +199,11 @@ export const en: TranslationDictionary = {
     peerMuted: (name) => `${name} muted their microphone`,
     peerCameraOff: (name) => `${name} turned off their camera`,
     peerLeftCall: (name) => `${name} left the video call`,
+    mediaE2eeVerifiedBadge: 'Media E2EE active + DTLS-SRTP',
+    mediaE2eeVerifyingBadge: 'Media E2EE active · verifying DTLS…',
+    mediaE2eeBlockedBadge: 'Media E2EE unavailable (blocked)',
+    previewMediaE2eeReady: 'Audio, video, and screen share will be encrypted in a Web Worker (AES-256-GCM) before transmission + DTLS-SRTP.',
+    previewMediaE2eeBlocked: 'This browser does not support RTCRtpScriptTransform in a Web Worker. Video Call remains blocked (fail-closed).',
   },
   torMode: {
     badge: 'Tor Mode',

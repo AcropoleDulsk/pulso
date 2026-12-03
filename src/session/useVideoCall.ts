@@ -28,6 +28,9 @@ export interface UseVideoCallOptions {
   remoteParticipant: Participant | null;
   isInRoom: boolean;
   e2eeVerified?: boolean;
+  roomCode?: string | null;
+  e2eeEpoch?: number;
+  mediaRootKey?: CryptoKey | null;
   roomMode?: RoomMode;
   iceServers?: IceServerConfig[];
 }
@@ -65,6 +68,9 @@ export function useVideoCall({
   remoteParticipant,
   isInRoom,
   e2eeVerified = true,
+  roomCode = null,
+  e2eeEpoch = 0,
+  mediaRootKey = null,
   roomMode = 'normal',
   iceServers,
 }: UseVideoCallOptions): VideoCallController {
@@ -188,6 +194,22 @@ export function useVideoCall({
     if (!mediaPort?.setIceServers) return;
     mediaPort.setIceServers(iceServers ?? []);
   }, [iceServers, isInRoom, isTorMode]);
+
+  useEffect(() => {
+    if (isTorMode) return;
+    const mediaPort = mediaPortRef.current;
+    if (!mediaPort?.setMediaE2eeContext) return;
+    if (!isInRoom || !e2eeVerified || !roomCode || !localParticipant || !mediaRootKey) {
+      mediaPort.setMediaE2eeContext(null);
+      return;
+    }
+    mediaPort.setMediaE2eeContext({
+      roomCode,
+      localRole: localParticipant.role,
+      epoch: e2eeEpoch,
+      mediaRootKey,
+    });
+  }, [e2eeEpoch, e2eeVerified, isInRoom, isTorMode, localParticipant, mediaRootKey, roomCode]);
 
   useEffect(() => {
     if (e2eeVerified || isTorMode) return;

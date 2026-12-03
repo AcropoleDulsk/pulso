@@ -7,12 +7,15 @@ import {
   MicOff,
   MonitorUp,
   PhoneOff,
+  ShieldAlert,
+  ShieldCheck,
   Video,
   VideoOff,
 } from 'lucide-react';
 import type { CallLayout } from '../../domain/types';
 import { useDismissable } from '../../hooks/useDismissable';
 import { useI18n } from '../../i18n';
+import { resolveMediaE2eeBadgeState } from '../../media/MediaPort';
 import { getInitials } from '../../utils/formatters';
 import { MediaVideoElement } from './MediaVideoElement';
 
@@ -28,6 +31,8 @@ interface VideoCallStageProps {
   remoteInCall: boolean;
   remoteMicMuted: boolean;
   remoteCameraOff: boolean;
+  mediaE2eeActive?: boolean;
+  dtlsVerified?: boolean;
   onToggleMic: () => void;
   onToggleCamera: () => void;
   onToggleScreenShare: () => void;
@@ -49,6 +54,8 @@ export function VideoCallStage({
   remoteInCall,
   remoteMicMuted,
   remoteCameraOff,
+  mediaE2eeActive = false,
+  dtlsVerified = false,
   onToggleMic,
   onToggleCamera,
   onToggleScreenShare,
@@ -81,6 +88,19 @@ export function VideoCallStage({
   ];
 
   const showRemoteVideo = remoteInCall && !remoteCameraOff && Boolean(remoteStream);
+  const mediaBadgeState = resolveMediaE2eeBadgeState({ mediaE2eeActive, dtlsVerified });
+  const mediaBadgeLabel =
+    mediaBadgeState === 'verified'
+      ? t.videoCall.mediaE2eeVerifiedBadge
+      : mediaBadgeState === 'verifying'
+        ? t.videoCall.mediaE2eeVerifyingBadge
+        : t.videoCall.mediaE2eeBlockedBadge;
+  const mediaBadgeClass =
+    mediaBadgeState === 'verified'
+      ? 'border-emerald-400/40 text-emerald-200'
+      : mediaBadgeState === 'verifying'
+        ? 'border-amber-400/40 text-amber-200'
+        : 'border-red-400/45 text-red-200';
 
   return (
     <section
@@ -128,9 +148,9 @@ export function VideoCallStage({
         )}
       </div>
 
-      {/* Top-left local camera/screen pill */}
+      {/* Top-left local camera/screen pill & media E2EE status */}
       {!isPip && (
-        <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
+        <div className="absolute top-3 left-3 z-10 flex items-center gap-2 flex-wrap">
           {screenSharing ? (
             <span className="inline-flex items-center gap-2 rounded-full bg-slate-950/75 backdrop-blur-md border border-indigo-400/40 px-3 py-1.5 text-xs font-medium text-indigo-200">
               <span className="h-2 w-2 rounded-full bg-indigo-400" aria-hidden="true" />
@@ -147,6 +167,20 @@ export function VideoCallStage({
               <span>{t.videoCall.youWithCameraOff}</span>
             </span>
           )}
+          <span
+            data-media-e2ee-state={mediaBadgeState}
+            className={`inline-flex items-center gap-1.5 rounded-full bg-slate-950/75 backdrop-blur-md border px-3 py-1.5 text-xs font-medium ${mediaBadgeClass}`}
+          >
+            {mediaBadgeState === 'verified' ? (
+              <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+            ) : (
+              <ShieldAlert
+                className={`h-3.5 w-3.5 ${mediaBadgeState === 'verifying' ? 'text-amber-400' : 'text-red-400'}`}
+                aria-hidden="true"
+              />
+            )}
+            <span>{mediaBadgeLabel}</span>
+          </span>
         </div>
       )}
 

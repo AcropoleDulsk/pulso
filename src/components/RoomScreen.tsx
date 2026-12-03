@@ -186,6 +186,7 @@ export function RoomScreen({
       ? t.errors.mediaConnectionFailedNoTurn
       : t.errors.mediaConnectionFailed,
     dtls_fingerprint_mismatch: t.errors.mediaDtlsFingerprintMismatch,
+    media_e2ee_unsupported: t.errors.mediaE2eeUnsupported,
     screen_share_denied: t.errors.screenShareDenied,
   };
 
@@ -279,6 +280,13 @@ export function RoomScreen({
           copiedLink={linkCopy.copied}
           canCopyInvite={canCopyInvite}
           isCallActive={isCallActive}
+          mediaE2eeActive={videoCall?.snapshot.mediaE2eeActive}
+          dtlsVerified={videoCall?.snapshot.dtlsVerified}
+          mediaE2eeBlocked={
+            !isTorMode &&
+            (videoCall?.error === 'media_e2ee_unsupported' ||
+              videoCall?.snapshot.mediaE2eeSupported === false)
+          }
           onStartVideoCall={!isTorMode && videoCall ? () => void videoCall.openPreview() : undefined}
           e2eeReady={e2eeReady}
           e2eeState={e2eeState}
@@ -475,6 +483,8 @@ export function RoomScreen({
               remoteInCall={videoCall.snapshot.remoteInCall}
               remoteMicMuted={videoCall.snapshot.remoteMicMuted}
               remoteCameraOff={videoCall.snapshot.remoteCameraOff}
+              mediaE2eeActive={videoCall.snapshot.mediaE2eeActive}
+              dtlsVerified={videoCall.snapshot.dtlsVerified}
               onToggleMic={() => void videoCall.toggleMic()}
               onToggleCamera={() => void videoCall.toggleCamera()}
               onToggleScreenShare={() => void videoCall.toggleScreenShare()}
@@ -554,6 +564,8 @@ export function RoomScreen({
                   remoteInCall={videoCall.snapshot.remoteInCall}
                   remoteMicMuted={videoCall.snapshot.remoteMicMuted}
                   remoteCameraOff={videoCall.snapshot.remoteCameraOff}
+                  mediaE2eeActive={videoCall.snapshot.mediaE2eeActive}
+                  dtlsVerified={videoCall.snapshot.dtlsVerified}
                   onToggleMic={() => void videoCall.toggleMic()}
                   onToggleCamera={() => void videoCall.toggleCamera()}
                   onToggleScreenShare={() => void videoCall.toggleScreenShare()}
@@ -578,6 +590,8 @@ export function RoomScreen({
                 remoteInCall={videoCall.snapshot.remoteInCall}
                 remoteMicMuted={videoCall.snapshot.remoteMicMuted}
                 remoteCameraOff={videoCall.snapshot.remoteCameraOff}
+                mediaE2eeActive={videoCall.snapshot.mediaE2eeActive}
+                dtlsVerified={videoCall.snapshot.dtlsVerified}
                 onToggleMic={() => void videoCall.toggleMic()}
                 onToggleCamera={() => void videoCall.toggleCamera()}
                 onToggleScreenShare={() => void videoCall.toggleScreenShare()}
@@ -657,6 +671,7 @@ export function RoomScreen({
           micEnabled={videoCall.snapshot.micEnabled}
           cameraEnabled={videoCall.snapshot.cameraEnabled}
           audioLevel={videoCall.snapshot.audioLevel}
+          mediaE2eeSupported={videoCall.snapshot.mediaE2eeSupported}
           onSelectCamera={(id) => void videoCall.selectCamera(id)}
           onSelectMicrophone={(id) => void videoCall.selectMicrophone(id)}
           onToggleMic={() => void videoCall.toggleMic()}

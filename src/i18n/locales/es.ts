@@ -62,6 +62,7 @@ export const es: TranslationDictionary = {
     mediaConnectionFailed: 'No se pudo establecer la videollamada. Puedes seguir enviando mensajes efímeros.',
     mediaConnectionFailedNoTurn: 'La Videollamada P2P fue bloqueada por NAT o firewall (sin servidor TURN configurado en esta Instancia). Tus Mensajes Efímeros de texto siguen funcionando normalmente.',
     mediaDtlsFingerprintMismatch: 'Falló la verificación del certificado DTLS de la Videollamada (posible manipulación). La llamada se cerró por seguridad.',
+    mediaE2eeUnsupported: 'Este navegador o contexto no admite E2EE de medios mediante RTCRtpScriptTransform en Web Worker. La Videollamada fue bloqueada por seguridad; tus Mensajes Efímeros siguen protegidos.',
     screenShareDenied: 'Pantalla compartida cancelada o no autorizada.',
   },
   room: {
@@ -129,7 +130,7 @@ export const es: TranslationDictionary = {
   },
   e2ee: {
     protectedBadge: 'Cifrado de extremo a extremo',
-    verifiedBadge: 'Autenticado de extremo a extremo',
+    verifiedBadge: 'Mensajes Efímeros E2EE (PQ/T) · Autenticado de extremo a extremo',
     pendingBadge: 'Verificación SAS pendiente',
     waitingBadge: 'Esperando participante',
     verifyAction: 'Verificar código SAS',
@@ -198,6 +199,11 @@ export const es: TranslationDictionary = {
     peerMuted: (name) => `${name} silenció su micrófono`,
     peerCameraOff: (name) => `${name} apagó su cámara`,
     peerLeftCall: (name) => `${name} salió de la videollamada`,
+    mediaE2eeVerifiedBadge: 'E2EE de medios activa + DTLS-SRTP',
+    mediaE2eeVerifyingBadge: 'E2EE de medios activa · verificando DTLS…',
+    mediaE2eeBlockedBadge: 'E2EE de medios no disponible (bloqueado)',
+    previewMediaE2eeReady: 'El audio, vídeo y pantalla se cifrarán en un Web Worker (AES-256-GCM) antes de transmitirse + DTLS-SRTP.',
+    previewMediaE2eeBlocked: 'Este navegador no admite RTCRtpScriptTransform en Web Worker. La Videollamada permanece bloqueada (fail-closed).',
   },
   torMode: {
     badge: 'Modo Tor',

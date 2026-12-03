@@ -64,6 +64,9 @@ function AppContent({
     remoteParticipant,
     isInRoom,
     e2eeVerified: session.e2eeState === 'verified',
+    roomCode: session.roomCode,
+    e2eeEpoch: session.e2eeEpoch,
+    mediaRootKey: session.mediaRootKey,
     roomMode: session.roomMode,
     iceServers: session.roomMode === 'tor' ? undefined : session.iceServers,
   });

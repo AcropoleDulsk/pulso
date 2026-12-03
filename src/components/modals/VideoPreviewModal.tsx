@@ -1,5 +1,5 @@
 import { useRef } from 'react';
-import { Mic, MicOff, Video, VideoOff, X } from 'lucide-react';
+import { Mic, MicOff, ShieldAlert, ShieldCheck, Video, VideoOff, X } from 'lucide-react';
 import { useModalA11y } from '../../hooks/useModalA11y';
 import { useI18n } from '../../i18n';
 import type { MediaDeviceOption } from '../../media/MediaPort';
@@ -17,6 +17,7 @@ interface VideoPreviewModalProps {
   micEnabled: boolean;
   cameraEnabled: boolean;
   audioLevel: number;
+  mediaE2eeSupported?: boolean;
   onSelectCamera: (deviceId: string) => void;
   onSelectMicrophone: (deviceId: string) => void;
   onToggleMic: () => void;
@@ -36,6 +37,7 @@ export function VideoPreviewModal({
   micEnabled,
   cameraEnabled,
   audioLevel,
+  mediaE2eeSupported = true,
   onSelectCamera,
   onSelectMicrophone,
   onToggleMic,
@@ -210,6 +212,26 @@ export function VideoPreviewModal({
               </select>
             </div>
           </div>
+
+          <div
+            data-media-e2ee-preview={mediaE2eeSupported ? 'ready' : 'blocked'}
+            className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${
+              mediaE2eeSupported
+                ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                : 'border-red-200 dark:border-red-500/35 bg-red-50/80 dark:bg-red-500/10 text-red-800 dark:text-red-200'
+            }`}
+          >
+            {mediaE2eeSupported ? (
+              <ShieldCheck className="h-4 w-4 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+            ) : (
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" aria-hidden="true" />
+            )}
+            <span>
+              {mediaE2eeSupported
+                ? t.videoCall.previewMediaE2eeReady
+                : t.videoCall.previewMediaE2eeBlocked}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center justify-end gap-2.5 px-5 py-4 border-t border-slate-200 dark:border-[#2E3248] bg-slate-50/70 dark:bg-[#181B2A]">
@@ -222,8 +244,9 @@ export function VideoPreviewModal({
           </button>
           <button
             type="button"
+            disabled={!mediaE2eeSupported}
             onClick={onConfirm}
-            className="rounded-xl bg-[#5B3DF5] hover:bg-[#4E32D9] px-4 py-2 text-xs font-semibold text-white transition cursor-pointer"
+            className="rounded-xl bg-[#5B3DF5] hover:bg-[#4E32D9] disabled:opacity-50 disabled:cursor-not-allowed px-4 py-2 text-xs font-semibold text-white transition cursor-pointer"
           >
             {t.videoCall.previewConfirm}
           </button>

@@ -19,6 +19,7 @@ import {
 import type { ConnectionStatus, Participant, RoomMode, RuntimeInfo } from '../domain/types';
 import { useDismissable } from '../hooks/useDismissable';
 import { LOCALE_OPTIONS, useI18n } from '../i18n';
+import { resolveMediaE2eeBadgeState } from '../media/MediaPort';
 import {
   DEFAULT_INACTIVITY_DURATION_MS,
   formatInactivityDisplay,
@@ -37,6 +38,9 @@ interface RoomHeaderProps {
   copiedLink: boolean;
   canCopyInvite?: boolean;
   isCallActive?: boolean;
+  mediaE2eeActive?: boolean;
+  dtlsVerified?: boolean;
+  mediaE2eeBlocked?: boolean;
   onStartVideoCall?: () => void;
   e2eeReady: boolean;
   e2eeState?: E2eeState;
@@ -61,6 +65,9 @@ export function RoomHeader({
   copiedLink,
   canCopyInvite = true,
   isCallActive = false,
+  mediaE2eeActive = false,
+  dtlsVerified = false,
+  mediaE2eeBlocked = false,
   onStartVideoCall,
   e2eeReady,
   e2eeState,
@@ -82,6 +89,36 @@ export function RoomHeader({
   const resolvedE2eeState: E2eeState = e2eeState ?? (e2eeReady ? 'verified' : 'waiting_peer');
   const isSasVerified = resolvedE2eeState === 'verified';
   const isVideoBlocked = isTorMode || !isSasVerified;
+  const showMediaE2eeBadge = !isTorMode && (isCallActive || mediaE2eeBlocked);
+  const mediaBadgeState = resolveMediaE2eeBadgeState({
+    mediaE2eeActive,
+    dtlsVerified,
+    mediaE2eeBlocked,
+  });
+  const mediaBadge =
+    mediaBadgeState === 'verified'
+      ? {
+          label: t.videoCall.mediaE2eeVerifiedBadge,
+          pillClass:
+            'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+          iconClass: 'text-emerald-600 dark:text-emerald-400',
+          isVerified: true,
+        }
+      : mediaBadgeState === 'verifying'
+        ? {
+            label: t.videoCall.mediaE2eeVerifyingBadge,
+            pillClass:
+              'border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-200',
+            iconClass: 'text-amber-600 dark:text-amber-400',
+            isVerified: false,
+          }
+        : {
+            label: t.videoCall.mediaE2eeBlockedBadge,
+            pillClass:
+              'border-red-200 dark:border-red-500/35 bg-red-50/80 dark:bg-red-500/10 text-red-700 dark:text-red-300',
+            iconClass: 'text-red-600 dark:text-red-400',
+            isVerified: false,
+          };
 
   const e2eeBadge = isSasVerified
     ? {
@@ -284,6 +321,22 @@ export function RoomHeader({
           )}
           <span className="hidden md:inline">{e2eeBadge.label}</span>
         </button>
+
+        {showMediaE2eeBadge && (
+          <span
+            data-media-e2ee-state={mediaBadgeState}
+            aria-label={mediaBadge.label}
+            title={mediaBadge.label}
+            className={`hidden sm:inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium ${mediaBadge.pillClass}`}
+          >
+            {mediaBadge.isVerified ? (
+              <ShieldCheck className={`h-3.5 w-3.5 ${mediaBadge.iconClass}`} aria-hidden="true" />
+            ) : (
+              <ShieldAlert className={`h-3.5 w-3.5 ${mediaBadge.iconClass}`} aria-hidden="true" />
+            )}
+            <span className="hidden lg:inline">{mediaBadge.label}</span>
+          </span>
+        )}
 
         {canCopyInvite && (
           <button

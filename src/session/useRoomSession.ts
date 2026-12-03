@@ -120,6 +120,7 @@ export interface RoomSessionState {
   e2eeReady: boolean;
   e2eeState: E2eeState;
   e2eeEpoch: number;
+  mediaRootKey: CryptoKey | null;
   localSasConfirmed: boolean;
   peerSasConfirmed: boolean;
   hasLinkSecret: boolean;
@@ -1594,6 +1595,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     e2eeReady,
     e2eeState,
     e2eeEpoch,
+    mediaRootKey: e2eeState === 'verified' ? (e2eeRef.current?.getMediaRootKey() ?? null) : null,
     localSasConfirmed,
     peerSasConfirmed,
     hasLinkSecret,

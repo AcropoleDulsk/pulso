@@ -1,4 +1,4 @@
-import type { CallSignal } from '../domain/types';
+import type { CallSignal, ParticipantRole } from '../domain/types';
 
 export interface MediaDeviceOption {
   deviceId: string;
@@ -11,7 +11,8 @@ export type MediaErrorCode =
   | 'media_unavailable'
   | 'screen_share_denied'
   | 'connection_failed'
-  | 'dtls_fingerprint_mismatch';
+  | 'dtls_fingerprint_mismatch'
+  | 'media_e2ee_unsupported';
 
 export type MediaCallPhase = 'idle' | 'previewing' | 'active';
 
@@ -39,7 +40,16 @@ export interface MediaStateSnapshot {
   remoteCameraOff: boolean;
   remoteScreenSharing: boolean;
   dtlsVerified: boolean;
+  mediaE2eeSupported: boolean;
+  mediaE2eeActive: boolean;
   error: MediaErrorCode | null;
+}
+
+export interface MediaE2eeSessionContext {
+  roomCode: string;
+  localRole: ParticipantRole;
+  epoch: number;
+  mediaRootKey: CryptoKey;
 }
 
 export type MediaPortEvent =
@@ -65,6 +75,7 @@ export interface MediaPort {
   subscribe(listener: (event: MediaPortEvent) => void): () => void;
   setSignalSender(sender: ((signal: CallSignal) => Promise<void>) | null): void;
   setIceServers?(iceServers: RTCIceServer[]): void;
+  setMediaE2eeContext?(context: MediaE2eeSessionContext | null): void;
   refreshDevices?(): Promise<void>;
   startPreview(options?: {
     cameraId?: string | null;
@@ -102,8 +113,23 @@ export function createInitialMediaSnapshot(): MediaStateSnapshot {
     remoteCameraOff: false,
     remoteScreenSharing: false,
     dtlsVerified: false,
+    mediaE2eeSupported: true,
+    mediaE2eeActive: false,
     error: null,
   };
+}
+
+export type MediaE2eeBadgeState = 'verified' | 'verifying' | 'blocked';
+
+export function resolveMediaE2eeBadgeState(options: {
+  mediaE2eeActive?: boolean;
+  dtlsVerified?: boolean;
+  mediaE2eeBlocked?: boolean;
+}): MediaE2eeBadgeState {
+  if (options.mediaE2eeBlocked || !options.mediaE2eeActive) {
+    return 'blocked';
+  }
+  return options.dtlsVerified ? 'verified' : 'verifying';
 }
 
 export interface RemoteMediaSignalResult {

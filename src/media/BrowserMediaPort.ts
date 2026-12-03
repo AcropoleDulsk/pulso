@@ -3,6 +3,7 @@ import {
   applyRemoteMediaStateSignal,
   createInitialMediaSnapshot,
   type MediaDeviceOption,
+  type MediaE2eeSessionContext,
   type MediaErrorCode,
   type MediaPort,
   type MediaPortEvent,
@@ -11,12 +12,50 @@ import {
   type StartCallOptions,
 } from './MediaPort';
 import {
+  deriveMediaKeyBundle,
+  detectMediaE2eeCapability,
+  wipeMediaKeyBundle,
+  type MediaE2eeCapability,
+} from './mediaE2eeKeys';
+import type {
+  MediaTransformAttachOptions,
+  MediaWorkerInboundMessage,
+  MediaWorkerOutboundMessage,
+} from './mediaE2eeWorkerCore';
+import {
   collectDtlsTransports,
   extractSha256Fingerprints,
   validateRemoteSdpAndFingerprints,
   verifyPeerConnectionDtlsFingerprints,
   type PeerConnectionDtlsLike,
 } from './sdpDtlsPolicy';
+
+export interface BrowserMediaPortOptions {
+  workerFactory?: () => Worker;
+  createScriptTransform?: (worker: Worker, options: MediaTransformAttachOptions) => unknown;
+  capabilityDetector?: () => MediaE2eeCapability;
+  workerAckTimeoutMs?: number;
+}
+
+const DEFAULT_WORKER_ACK_TIMEOUT_MS = 3_000;
+
+function defaultWorkerFactory(): Worker {
+  return new Worker(new URL('./mediaE2ee.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+}
+
+function defaultCreateScriptTransform(
+  worker: Worker,
+  options: MediaTransformAttachOptions,
+): unknown {
+  const Ctor = (
+    globalThis as unknown as {
+      RTCRtpScriptTransform: new (w: Worker, o?: unknown) => unknown;
+    }
+  ).RTCRtpScriptTransform;
+  return new Ctor(worker, options);
+}
 
 function createCallId(): string {
   if (typeof globalThis.crypto?.randomUUID === 'function') {
@@ -49,8 +88,15 @@ function stopStreamTracks(stream: MediaStream | null): void {
  * Degrades gracefully when media APIs are missing or permissions are denied.
  */
 export class BrowserMediaPort implements MediaPort {
-  private snapshot: MediaStateSnapshot = createInitialMediaSnapshot();
+  private snapshot: MediaStateSnapshot;
   private readonly listeners = new Set<(event: MediaPortEvent) => void>();
+  private readonly workerFactory: () => Worker;
+  private readonly createScriptTransform: (
+    worker: Worker,
+    options: MediaTransformAttachOptions,
+  ) => unknown;
+  private readonly capabilityDetector: () => MediaE2eeCapability;
+  private readonly workerAckTimeoutMs: number;
   private signalSender: ((signal: CallSignal) => Promise<void>) | null = null;
   private localParticipantId: string | null = null;
   private peerConnection: RTCPeerConnection | null = null;
@@ -58,6 +104,25 @@ export class BrowserMediaPort implements MediaPort {
   private cameraStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
   private activeCallId: string | null = null;
+  private mediaE2eeContext: MediaE2eeSessionContext | null = null;
+  private mediaWorker: Worker | null = null;
+  private mediaKeysInstalled = false;
+  private currentKeyGeneration = 0;
+  private keyRotationChain: Promise<boolean> = Promise.resolve(true);
+  private audioSender: RTCRtpSender | null = null;
+  private videoSender: RTCRtpSender | null = null;
+  private audioTransceiver: RTCRtpTransceiver | null = null;
+  private videoTransceiver: RTCRtpTransceiver | null = null;
+  private attachedSenders = new WeakSet<object>();
+  private attachedReceivers = new WeakSet<object>();
+  private pendingWorkerRequests = new Map<
+    string,
+    {
+      resolve: () => void;
+      reject: (error: Error) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
   private localDtlsFingerprints = new Set<string>();
   private expectedRemoteDtlsFingerprints = new Set<string>();
   private observedDtlsTransports = new WeakSet<object>();
@@ -69,6 +134,17 @@ export class BrowserMediaPort implements MediaPort {
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
   private audioContext: AudioContext | null = null;
   private audioTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(options: BrowserMediaPortOptions = {}) {
+    this.workerFactory = options.workerFactory ?? defaultWorkerFactory;
+    this.createScriptTransform = options.createScriptTransform ?? defaultCreateScriptTransform;
+    this.capabilityDetector = options.capabilityDetector ?? detectMediaE2eeCapability;
+    this.workerAckTimeoutMs = options.workerAckTimeoutMs ?? DEFAULT_WORKER_ACK_TIMEOUT_MS;
+    this.snapshot = {
+      ...createInitialMediaSnapshot(),
+      mediaE2eeSupported: this.capabilityDetector().supported,
+    };
+  }
 
   getSnapshot(): MediaStateSnapshot {
     return this.snapshot;
@@ -98,6 +174,65 @@ export class BrowserMediaPort implements MediaPort {
 
   setIceServers(iceServers: RTCIceServer[]): void {
     this.iceServers = iceServers.map((server) => ({ ...server }));
+  }
+
+  setMediaE2eeContext(context: MediaE2eeSessionContext | null): void {
+    if (!context) {
+      this.mediaE2eeContext = null;
+      if (this.peerConnection || this.mediaWorker || this.snapshot.phase === 'active') {
+        void this.teardownCall({
+          pc: this.peerConnection,
+          resetRemoteFlags: true,
+          swallowHangupErrors: true,
+        });
+      }
+      return;
+    }
+
+    const previous = this.mediaE2eeContext;
+    this.mediaE2eeContext = context;
+
+    if (
+      this.snapshot.phase === 'active' &&
+      this.mediaWorker &&
+      this.mediaKeysInstalled &&
+      previous &&
+      (previous.epoch !== context.epoch || previous.mediaRootKey !== context.mediaRootKey)
+    ) {
+      void this.rotateMediaKeys();
+    }
+  }
+
+  rotateMediaKeys(): Promise<boolean> {
+    const task = this.keyRotationChain.then(async () => {
+      const worker = this.mediaWorker;
+      const context = this.mediaE2eeContext;
+      const callId = this.activeCallId;
+      if (
+        !worker ||
+        !this.mediaKeysInstalled ||
+        !context ||
+        !callId ||
+        this.snapshot.phase !== 'active'
+      ) {
+        return false;
+      }
+
+      const nextGeneration = (this.currentKeyGeneration + 1) & 0xff;
+      try {
+        await this.installKeysInWorker(worker, context, callId, nextGeneration);
+        if (this.mediaWorker !== worker) {
+          return false;
+        }
+        this.currentKeyGeneration = nextGeneration;
+        return true;
+      } catch {
+        await this.abortCallForMediaE2eeError(this.peerConnection);
+        return false;
+      }
+    });
+    this.keyRotationChain = task.catch(() => false);
+    return task;
   }
 
   private async enumerateMediaDevices(): Promise<{
@@ -217,12 +352,23 @@ export class BrowserMediaPort implements MediaPort {
     cameraId?: string | null;
     microphoneId?: string | null;
   }): Promise<boolean> {
+    const capability = this.capabilityDetector();
+    if (!capability.supported) {
+      this.updateSnapshot({
+        phase: 'idle',
+        mediaE2eeSupported: false,
+        mediaE2eeActive: false,
+        error: 'media_e2ee_unsupported',
+      });
+      return false;
+    }
+
     const cameraId = options?.cameraId ?? this.snapshot.selectedCameraId;
     const microphoneId = options?.microphoneId ?? this.snapshot.selectedMicrophoneId;
 
     const stream = await this.acquireStream(cameraId, microphoneId);
     if (!stream) {
-      this.updateSnapshot({ phase: 'idle' });
+      this.updateSnapshot({ phase: 'idle', mediaE2eeSupported: true });
       return false;
     }
 
@@ -253,6 +399,8 @@ export class BrowserMediaPort implements MediaPort {
       selectedMicrophoneId: resolvedMicId,
       micEnabled: true,
       cameraEnabled: true,
+      mediaE2eeSupported: true,
+      mediaE2eeActive: false,
       error: null,
     });
     this.startAudioMeter(stream);
@@ -287,15 +435,16 @@ export class BrowserMediaPort implements MediaPort {
     }
 
     if (this.peerConnection) {
-      const senders = this.peerConnection.getSenders();
       const nextAudio = nextStream.getAudioTracks()[0];
       const nextVideo = nextStream.getVideoTracks()[0];
-      for (const sender of senders) {
-        if (sender.track?.kind === 'audio' && nextAudio) {
-          await sender.replaceTrack(nextAudio);
-        } else if (sender.track?.kind === 'video' && nextVideo && !this.snapshot.screenSharing) {
-          await sender.replaceTrack(nextVideo);
-        }
+      const audioSender = this.resolveSender('audio');
+      if (audioSender && nextAudio) {
+        await audioSender.replaceTrack(nextAudio);
+      }
+      const videoSender = this.resolveSender('video');
+      if (videoSender && nextVideo && !this.snapshot.screenSharing) {
+        await videoSender.replaceTrack(nextVideo);
+        this.requestVideoKeyFrame();
       }
     }
 
@@ -345,6 +494,24 @@ export class BrowserMediaPort implements MediaPort {
     };
 
     pc.ontrack = (event) => {
+      if (this.peerConnection !== pc || !this.mediaWorker || !this.mediaE2eeContext) {
+        void this.abortCallForMediaE2eeError(pc);
+        return;
+      }
+
+      const mediaKind = event.track?.kind === 'audio' ? 'audio' : 'video';
+      if (event.receiver && !this.attachReceiverTransform(event.receiver, mediaKind)) {
+        void this.abortCallForMediaE2eeError(pc);
+        return;
+      }
+      if (event.transceiver) {
+        if (mediaKind === 'audio' && !this.audioTransceiver) {
+          this.audioTransceiver = event.transceiver;
+        } else if (mediaKind === 'video' && !this.videoTransceiver) {
+          this.videoTransceiver = event.transceiver;
+        }
+      }
+
       this.attachDtlsTransportListeners(pc);
       const [remoteStream] = event.streams;
       if (remoteStream) {
@@ -426,6 +593,282 @@ export class BrowserMediaPort implements MediaPort {
     return true;
   }
 
+  private sendWorkerRequest(
+    worker: Worker,
+    payload: { type: 'ping' } | { type: 'set_keys'; bundle: unknown },
+  ): Promise<void> {
+    const requestId = createCallId();
+    return new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pendingWorkerRequests.delete(requestId);
+        reject(new Error('Media E2EE worker ACK timeout'));
+      }, this.workerAckTimeoutMs);
+      this.pendingWorkerRequests.set(requestId, { resolve, reject, timer });
+      try {
+        worker.postMessage({ ...payload, requestId } as MediaWorkerInboundMessage);
+      } catch (err) {
+        clearTimeout(timer);
+        this.pendingWorkerRequests.delete(requestId);
+        reject(err instanceof Error ? err : new Error('Worker postMessage failed'));
+      }
+    });
+  }
+
+  private async installKeysInWorker(
+    worker: Worker,
+    context: MediaE2eeSessionContext,
+    callId: string,
+    keyGeneration: number,
+  ): Promise<void> {
+    const bundle = await deriveMediaKeyBundle({
+      mediaRootKey: context.mediaRootKey,
+      roomCode: context.roomCode,
+      callId,
+      localRole: context.localRole,
+      keyGeneration,
+    });
+    try {
+      await this.sendWorkerRequest(worker, { type: 'set_keys', bundle });
+    } finally {
+      wipeMediaKeyBundle(bundle);
+    }
+  }
+
+  private async initMediaWorkerAndKeys(
+    context: MediaE2eeSessionContext,
+    callId: string,
+  ): Promise<boolean> {
+    this.destroyMediaWorker();
+
+    let worker: Worker;
+    try {
+      worker = this.workerFactory();
+    } catch {
+      return false;
+    }
+
+    this.mediaWorker = worker;
+    this.currentKeyGeneration = 0;
+
+    worker.onmessage = (event: MessageEvent<MediaWorkerOutboundMessage>) => {
+      if (this.mediaWorker !== worker) return;
+      const msg = event?.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'ready' || msg.type === 'keys_ack') {
+        const pending = this.pendingWorkerRequests.get(msg.requestId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.pendingWorkerRequests.delete(msg.requestId);
+          pending.resolve();
+        }
+        return;
+      }
+      if (msg.type === 'transform_error') {
+        void this.abortCallForMediaE2eeError(this.peerConnection);
+      }
+    };
+
+    worker.onerror = () => {
+      if (this.mediaWorker !== worker) return;
+      void this.abortCallForMediaE2eeError(this.peerConnection);
+    };
+
+    worker.onmessageerror = () => {
+      if (this.mediaWorker !== worker) return;
+      void this.abortCallForMediaE2eeError(this.peerConnection);
+    };
+
+    try {
+      await this.sendWorkerRequest(worker, { type: 'ping' });
+      if (this.mediaWorker !== worker) return false;
+      await this.installKeysInWorker(worker, context, callId, 0);
+      if (this.mediaWorker !== worker) return false;
+      this.mediaKeysInstalled = true;
+      return true;
+    } catch {
+      this.destroyMediaWorker();
+      return false;
+    }
+  }
+
+  private destroyMediaWorker(): void {
+    for (const pending of this.pendingWorkerRequests.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new Error('Media E2EE worker terminated'));
+    }
+    this.pendingWorkerRequests.clear();
+
+    const worker = this.mediaWorker;
+    this.mediaWorker = null;
+    this.mediaKeysInstalled = false;
+    this.currentKeyGeneration = 0;
+
+    if (worker) {
+      worker.onmessage = null;
+      worker.onerror = null;
+      worker.onmessageerror = null;
+      try {
+        worker.postMessage({ type: 'destroy' } satisfies MediaWorkerInboundMessage);
+      } catch {
+        // Ignore postMessage failure on shutdown
+      }
+      try {
+        worker.terminate();
+      } catch {
+        // Ignore terminate errors
+      }
+    }
+  }
+
+  private requestVideoKeyFrame(): void {
+    if (!this.mediaWorker) return;
+    try {
+      this.mediaWorker.postMessage({ type: 'generate_key_frame' } satisfies MediaWorkerInboundMessage);
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private syncTrackedTransceivers(pc: RTCPeerConnection): void {
+    const transceivers = pc.getTransceivers?.();
+    if (!transceivers) return;
+    for (const transceiver of transceivers) {
+      const kind = transceiver.sender?.track?.kind ?? transceiver.receiver?.track?.kind;
+      if (kind === 'audio' || transceiver.sender === this.audioSender) {
+        this.audioTransceiver = transceiver;
+        if (transceiver.sender && !this.audioSender) {
+          this.audioSender = transceiver.sender;
+        }
+      } else if (kind === 'video' || transceiver.sender === this.videoSender) {
+        this.videoTransceiver = transceiver;
+        if (transceiver.sender && !this.videoSender) {
+          this.videoSender = transceiver.sender;
+        }
+      }
+    }
+  }
+
+  private resolveSender(kind: 'audio' | 'video'): RTCRtpSender | null {
+    const pc = this.peerConnection;
+    if (!pc) return null;
+    const senders = pc.getSenders();
+    const tracked = kind === 'audio' ? this.audioSender : this.videoSender;
+    if (tracked && (senders.length === 0 || senders.includes(tracked))) {
+      return tracked;
+    }
+    const trackedTransceiver = kind === 'audio' ? this.audioTransceiver : this.videoTransceiver;
+    if (trackedTransceiver?.sender) {
+      return trackedTransceiver.sender;
+    }
+    const transceivers = pc.getTransceivers?.();
+    if (transceivers) {
+      const matched = transceivers.find(
+        (t) => t.sender?.track?.kind === kind || t.receiver?.track?.kind === kind,
+      );
+      if (matched?.sender) {
+        if (kind === 'audio') {
+          this.audioTransceiver = matched;
+          this.audioSender = matched.sender;
+        } else {
+          this.videoTransceiver = matched;
+          this.videoSender = matched.sender;
+        }
+        return matched.sender;
+      }
+    }
+    return senders.find((s) => s.track?.kind === kind) ?? null;
+  }
+
+  private attachSenderTransform(
+    pc: RTCPeerConnection,
+    sender: RTCRtpSender,
+    mediaKind: 'audio' | 'video',
+  ): boolean {
+    if (!this.mediaWorker || !this.mediaE2eeContext) return false;
+    if (mediaKind === 'audio') {
+      this.audioSender = sender;
+    } else {
+      this.videoSender = sender;
+    }
+    this.syncTrackedTransceivers(pc);
+
+    if (this.attachedSenders.has(sender)) {
+      return true;
+    }
+    try {
+      const transform = this.createScriptTransform(this.mediaWorker, {
+        direction: 'encrypt',
+        mediaKind,
+        localRole: this.mediaE2eeContext.localRole,
+      });
+      (sender as unknown as { transform: unknown }).transform = transform;
+      this.attachedSenders.add(sender);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private attachReceiverTransform(
+    receiver: RTCRtpReceiver,
+    mediaKind: 'audio' | 'video',
+  ): boolean {
+    if (!this.mediaWorker || !this.mediaE2eeContext) return false;
+    if (this.attachedReceivers.has(receiver)) {
+      return true;
+    }
+    try {
+      const transform = this.createScriptTransform(this.mediaWorker, {
+        direction: 'decrypt',
+        mediaKind,
+        localRole: this.mediaE2eeContext.localRole,
+      });
+      (receiver as unknown as { transform: unknown }).transform = transform;
+      this.attachedReceivers.add(receiver);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private ensureSenderTransformsAttached(pc: RTCPeerConnection): boolean {
+    if (!this.mediaWorker || !this.mediaE2eeContext) return false;
+    this.syncTrackedTransceivers(pc);
+    const transceivers = pc.getTransceivers?.() ?? [];
+    for (const sender of pc.getSenders()) {
+      if (this.attachedSenders.has(sender)) continue;
+      let kind: 'audio' | 'video' | null = null;
+      if (sender === this.audioSender || sender.track?.kind === 'audio') {
+        kind = 'audio';
+      } else if (sender === this.videoSender || sender.track?.kind === 'video') {
+        kind = 'video';
+      } else {
+        const matched = transceivers.find((t) => t.sender === sender);
+        const rxKind = matched?.receiver?.track?.kind;
+        if (rxKind === 'audio' || rxKind === 'video') {
+          kind = rxKind;
+        }
+      }
+      if (!kind || !this.attachSenderTransform(pc, sender, kind)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private ensureReceiverTransformsAttached(pc: RTCPeerConnection): boolean {
+    if (!this.mediaWorker || !this.mediaE2eeContext) return false;
+    const receivers = pc.getReceivers?.() ?? [];
+    for (const receiver of receivers) {
+      if (this.attachedReceivers.has(receiver)) continue;
+      const kind = receiver.track?.kind === 'audio' ? 'audio' : 'video';
+      if (!this.attachReceiverTransform(receiver, kind)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private async teardownCall(options: {
     pc: RTCPeerConnection | null;
     error?: MediaErrorCode;
@@ -436,6 +879,8 @@ export class BrowserMediaPort implements MediaPort {
     const participantId = this.localParticipantId;
     const callId = this.activeCallId;
     const targetPc = options.pc ?? this.peerConnection;
+
+    this.destroyMediaWorker();
 
     if (targetPc) {
       try {
@@ -448,6 +893,10 @@ export class BrowserMediaPort implements MediaPort {
     this.peerConnection = null;
     this.localParticipantId = null;
     this.activeCallId = null;
+    this.audioSender = null;
+    this.videoSender = null;
+    this.audioTransceiver = null;
+    this.videoTransceiver = null;
     this.pendingOffer = null;
     this.pendingIceCandidates = [];
     this.localDtlsFingerprints.clear();
@@ -468,6 +917,7 @@ export class BrowserMediaPort implements MediaPort {
       micEnabled: true,
       cameraEnabled: true,
       dtlsVerified: false,
+      mediaE2eeActive: false,
       ...(options.resetRemoteFlags
         ? {
             remoteInCall: false,
@@ -502,13 +952,31 @@ export class BrowserMediaPort implements MediaPort {
     });
   }
 
+  private async abortCallForMediaE2eeError(pc: RTCPeerConnection | null): Promise<void> {
+    await this.teardownCall({
+      pc,
+      error: 'media_e2ee_unsupported',
+      resetRemoteFlags: true,
+      swallowHangupErrors: true,
+    });
+  }
+
   private async createAndSendLocalDescription(
     pc: RTCPeerConnection,
     kind: 'offer' | 'answer',
     participantId: string,
     callId: string,
   ): Promise<boolean> {
+    if (!this.ensureSenderTransformsAttached(pc)) {
+      await this.abortCallForMediaE2eeError(pc);
+      return false;
+    }
+
     const description = kind === 'offer' ? await pc.createOffer() : await pc.createAnswer();
+    if (!this.ensureSenderTransformsAttached(pc)) {
+      await this.abortCallForMediaE2eeError(pc);
+      return false;
+    }
     await pc.setLocalDescription(description);
 
     const effectiveSdp = pc.localDescription?.sdp ?? description.sdp ?? '';
@@ -567,6 +1035,19 @@ export class BrowserMediaPort implements MediaPort {
   }
 
   async startCall(options: StartCallOptions): Promise<boolean> {
+    const capability = this.capabilityDetector();
+    const e2eeContext = this.mediaE2eeContext;
+    if (!capability.supported || !e2eeContext) {
+      this.updateSnapshot({
+        phase: 'idle',
+        mediaE2eeSupported: capability.supported,
+        mediaE2eeActive: false,
+        dtlsVerified: false,
+        error: 'media_e2ee_unsupported',
+      });
+      return false;
+    }
+
     this.localParticipantId = options.localParticipantId;
 
     if (!this.cameraStream) {
@@ -589,40 +1070,78 @@ export class BrowserMediaPort implements MediaPort {
       track.enabled = cameraEnabled;
     }
 
+    const resolvedCallId = this.pendingOffer?.callId ?? createCallId();
+    this.activeCallId = resolvedCallId;
+
+    const workerReady = await this.initMediaWorkerAndKeys(e2eeContext, resolvedCallId);
+    if (!workerReady) {
+      await this.abortCallForMediaE2eeError(this.peerConnection);
+      return false;
+    }
+
     try {
       const pc = this.ensurePeerConnection();
-      if (pc) {
-        const existingTracks = new Set(pc.getSenders().map((s) => s.track));
-        for (const track of this.cameraStream.getTracks()) {
-          if (!existingTracks.has(track)) {
-            pc.addTrack(track, this.cameraStream);
+      if (!pc) {
+        await this.abortCallForMediaE2eeError(null);
+        return false;
+      }
+
+      const existingTracks = new Set(pc.getSenders().map((s) => s.track));
+      for (const track of this.cameraStream.getTracks()) {
+        if (!existingTracks.has(track)) {
+          const sender = pc.addTrack(track, this.cameraStream);
+          const mediaKind = track.kind === 'audio' ? 'audio' : 'video';
+          if (sender && !this.attachSenderTransform(pc, sender, mediaKind)) {
+            await this.abortCallForMediaE2eeError(pc);
+            return false;
           }
         }
+      }
 
-        if (this.pendingOffer) {
-          const offerToApply = this.pendingOffer;
-          this.pendingOffer = null;
-          this.activeCallId = offerToApply.callId ?? createCallId();
-          this.expectedRemoteDtlsFingerprints = new Set(offerToApply.fingerprints);
-          await this.applyRemoteDescription(pc, offerToApply.description);
-          const sent = await this.createAndSendLocalDescription(
-            pc,
-            'answer',
-            options.localParticipantId,
-            this.activeCallId,
+      if (!this.ensureSenderTransformsAttached(pc)) {
+        await this.abortCallForMediaE2eeError(pc);
+        return false;
+      }
+
+      if (this.pendingOffer) {
+        const offerToApply = this.pendingOffer;
+        this.pendingOffer = null;
+        if (offerToApply.callId && offerToApply.callId !== resolvedCallId) {
+          this.activeCallId = offerToApply.callId;
+          const activeContext = this.mediaE2eeContext;
+          if (!this.mediaWorker || !activeContext) {
+            await this.abortCallForMediaE2eeError(pc);
+            return false;
+          }
+          await this.installKeysInWorker(
+            this.mediaWorker,
+            activeContext,
+            offerToApply.callId,
+            this.currentKeyGeneration,
           );
-          if (!sent) return false;
-        } else {
-          this.activeCallId = createCallId();
-          this.expectedRemoteDtlsFingerprints.clear();
-          const sent = await this.createAndSendLocalDescription(
-            pc,
-            'offer',
-            options.localParticipantId,
-            this.activeCallId,
-          );
-          if (!sent) return false;
         }
+        this.expectedRemoteDtlsFingerprints = new Set(offerToApply.fingerprints);
+        await this.applyRemoteDescription(pc, offerToApply.description);
+        if (!this.ensureReceiverTransformsAttached(pc)) {
+          await this.abortCallForMediaE2eeError(pc);
+          return false;
+        }
+        const sent = await this.createAndSendLocalDescription(
+          pc,
+          'answer',
+          options.localParticipantId,
+          this.activeCallId ?? resolvedCallId,
+        );
+        if (!sent) return false;
+      } else {
+        this.expectedRemoteDtlsFingerprints.clear();
+        const sent = await this.createAndSendLocalDescription(
+          pc,
+          'offer',
+          options.localParticipantId,
+          resolvedCallId,
+        );
+        if (!sent) return false;
       }
 
       this.updateSnapshot({
@@ -632,13 +1151,20 @@ export class BrowserMediaPort implements MediaPort {
         cameraEnabled,
         screenSharing: false,
         dtlsVerified: false,
+        mediaE2eeSupported: true,
+        mediaE2eeActive: true,
         error: null,
       });
 
       await this.sendMediaStateSignal();
       return true;
     } catch {
-      this.updateSnapshot({ phase: 'idle', dtlsVerified: false, error: 'connection_failed' });
+      await this.teardownCall({
+        pc: this.peerConnection,
+        error: 'connection_failed',
+        resetRemoteFlags: false,
+        swallowHangupErrors: true,
+      });
       return false;
     }
   }
@@ -697,11 +1223,10 @@ export class BrowserMediaPort implements MediaPort {
       };
 
       if (this.peerConnection) {
-        const videoSender = this.peerConnection
-          .getSenders()
-          .find((s) => s.track?.kind === 'video');
+        const videoSender = this.resolveSender('video');
         if (videoSender) {
           await videoSender.replaceTrack(screenTrack);
+          this.requestVideoKeyFrame();
         }
       }
 
@@ -731,11 +1256,10 @@ export class BrowserMediaPort implements MediaPort {
 
     if (this.peerConnection && this.cameraStream) {
       const cameraTrack = this.cameraStream.getVideoTracks()[0];
-      const videoSender = this.peerConnection
-        .getSenders()
-        .find((s) => s.track?.kind === 'video');
+      const videoSender = this.resolveSender('video');
       if (videoSender && cameraTrack) {
         await videoSender.replaceTrack(cameraTrack);
+        this.requestVideoKeyFrame();
       }
     }
 
@@ -795,11 +1319,28 @@ export class BrowserMediaPort implements MediaPort {
 
       const pc = this.ensurePeerConnection();
       if (!pc || !this.localParticipantId) return;
+      if (!this.mediaWorker || !this.mediaKeysInstalled || !this.mediaE2eeContext) {
+        await this.abortCallForMediaE2eeError(pc);
+        return;
+      }
       try {
-        this.activeCallId = signal.callId ?? this.activeCallId ?? createCallId();
+        const nextCallId = signal.callId ?? this.activeCallId ?? createCallId();
+        if (nextCallId !== this.activeCallId) {
+          this.activeCallId = nextCallId;
+          await this.installKeysInWorker(
+            this.mediaWorker,
+            this.mediaE2eeContext,
+            nextCallId,
+            this.currentKeyGeneration,
+          );
+        }
         this.expectedRemoteDtlsFingerprints = new Set(validation.fingerprints);
         this.updateSnapshot({ dtlsVerified: false });
         await this.applyRemoteDescription(pc, offer);
+        if (!this.ensureReceiverTransformsAttached(pc) || !this.ensureSenderTransformsAttached(pc)) {
+          await this.abortCallForMediaE2eeError(pc);
+          return;
+        }
         await this.createAndSendLocalDescription(
           pc,
           'answer',

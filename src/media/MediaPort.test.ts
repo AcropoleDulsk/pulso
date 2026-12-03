@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CallSignal } from '../domain/types';
 import { BrowserMediaPort } from './BrowserMediaPort';
+import type { MediaE2eeSessionContext } from './MediaPort';
+import {
+  createMediaE2eeWorkerController,
+  type MediaWorkerInboundMessage,
+  type MediaWorkerOutboundMessage,
+} from './mediaE2eeWorkerCore';
 import { formatCertificateSha256Fingerprint } from './sdpDtlsPolicy';
 
 const LOCAL_FP =
@@ -55,9 +61,113 @@ function setupFakeUserMedia() {
   return { fakeTrack, fakeAudioTrack, fakeStream };
 }
 
+function cloneWorkerInboundMessage(msg: MediaWorkerInboundMessage): MediaWorkerInboundMessage {
+  if (msg.type !== 'set_keys') return msg;
+  return {
+    ...msg,
+    bundle: {
+      ...msg.bundle,
+      outboundAudio: { ...msg.bundle.outboundAudio, salt: new Uint8Array(msg.bundle.outboundAudio.salt) },
+      outboundVideo: { ...msg.bundle.outboundVideo, salt: new Uint8Array(msg.bundle.outboundVideo.salt) },
+      inboundAudio: { ...msg.bundle.inboundAudio, salt: new Uint8Array(msg.bundle.inboundAudio.salt) },
+      inboundVideo: { ...msg.bundle.inboundVideo, salt: new Uint8Array(msg.bundle.inboundVideo.salt) },
+    },
+  };
+}
+
+async function createTestMediaE2eeContext(epoch = 0): Promise<MediaE2eeSessionContext> {
+  const raw = new Uint8Array(48).fill(0x42 + epoch);
+  const mediaRootKey = await crypto.subtle.importKey('raw', raw, 'HKDF', false, [
+    'deriveKey',
+    'deriveBits',
+  ]);
+  return {
+    roomCode: 'X9K2-P7M4',
+    localRole: 'host',
+    epoch,
+    mediaRootKey,
+  };
+}
+
+function setupMediaE2eeEnvironment(options?: { failPingAck?: boolean }) {
+  const createdWorkers: Array<{
+    posted: MediaWorkerInboundMessage[];
+    terminate: ReturnType<typeof vi.fn>;
+  }> = [];
+  const createdTransforms: Array<{ worker: unknown; options: unknown }> = [];
+
+  class FakeWorker {
+    onmessage: ((ev: MessageEvent<MediaWorkerOutboundMessage>) => void) | null = null;
+    onerror: ((ev: ErrorEvent) => void) | null = null;
+    onmessageerror: ((ev: MessageEvent) => void) | null = null;
+    readonly posted: MediaWorkerInboundMessage[] = [];
+    readonly terminate = vi.fn();
+    private readonly controller = createMediaE2eeWorkerController({
+      postMessage: (msg) => {
+        queueMicrotask(() => {
+          this.onmessage?.({ data: msg } as MessageEvent<MediaWorkerOutboundMessage>);
+        });
+      },
+    });
+
+    constructor() {
+      createdWorkers.push(this);
+    }
+
+    postMessage(msg: MediaWorkerInboundMessage): void {
+      this.posted.push(msg);
+      if (options?.failPingAck && msg.type === 'ping') {
+        return;
+      }
+      void this.controller.handleMessage(cloneWorkerInboundMessage(msg));
+    }
+  }
+
+  class FakeRTCRtpScriptTransform {
+    readonly worker: unknown;
+    readonly options: unknown;
+    constructor(worker: unknown, transformOptions: unknown) {
+      this.worker = worker;
+      this.options = transformOptions;
+      createdTransforms.push({ worker, options: transformOptions });
+    }
+  }
+
+  class FakeRTCRtpSender {}
+  Object.defineProperty(FakeRTCRtpSender.prototype, 'transform', {
+    value: null,
+    writable: true,
+    configurable: true,
+  });
+
+  class FakeRTCRtpReceiver {}
+  Object.defineProperty(FakeRTCRtpReceiver.prototype, 'transform', {
+    value: null,
+    writable: true,
+    configurable: true,
+  });
+
+  Object.defineProperty(globalThis, 'isSecureContext', { value: true, configurable: true });
+  globalThis.Worker = FakeWorker as unknown as typeof Worker;
+  (globalThis as Record<string, unknown>).RTCRtpScriptTransform = FakeRTCRtpScriptTransform;
+  globalThis.RTCRtpSender = FakeRTCRtpSender as unknown as typeof RTCRtpSender;
+  globalThis.RTCRtpReceiver = FakeRTCRtpReceiver as unknown as typeof RTCRtpReceiver;
+
+  return {
+    createdWorkers,
+    createdTransforms,
+    workerFactory: () => new FakeWorker() as unknown as Worker,
+  };
+}
+
 describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
   const originalMediaDevices = Object.getOwnPropertyDescriptor(navigator, 'mediaDevices');
   const originalRTCPeerConnection = globalThis.RTCPeerConnection;
+  const originalIsSecureContext = Object.getOwnPropertyDescriptor(globalThis, 'isSecureContext');
+  const originalWorker = globalThis.Worker;
+  const originalScriptTransform = (globalThis as Record<string, unknown>).RTCRtpScriptTransform;
+  const originalSender = globalThis.RTCRtpSender;
+  const originalReceiver = globalThis.RTCRtpReceiver;
 
   afterEach(() => {
     if (originalMediaDevices) {
@@ -66,16 +176,31 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
       Reflect.deleteProperty(navigator, 'mediaDevices');
     }
     globalThis.RTCPeerConnection = originalRTCPeerConnection;
+    if (originalIsSecureContext) {
+      Object.defineProperty(globalThis, 'isSecureContext', originalIsSecureContext);
+    } else {
+      Reflect.deleteProperty(globalThis, 'isSecureContext');
+    }
+    globalThis.Worker = originalWorker;
+    if (originalScriptTransform === undefined) {
+      Reflect.deleteProperty(globalThis, 'RTCRtpScriptTransform');
+    } else {
+      (globalThis as Record<string, unknown>).RTCRtpScriptTransform = originalScriptTransform;
+    }
+    globalThis.RTCRtpSender = originalSender;
+    globalThis.RTCRtpReceiver = originalReceiver;
     vi.restoreAllMocks();
   });
 
   it('reports media_unavailable when navigator.mediaDevices is missing', async () => {
+    const env = setupMediaE2eeEnvironment();
+    globalThis.RTCPeerConnection = function FakePc() {} as unknown as typeof RTCPeerConnection;
     Object.defineProperty(navigator, 'mediaDevices', {
       value: undefined,
       configurable: true,
     });
 
-    const port = new BrowserMediaPort();
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
     const ok = await port.startPreview();
     expect(ok).toBe(false);
     expect(port.getSnapshot().error).toBe('media_unavailable');
@@ -83,6 +208,8 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
   });
 
   it('maps NotAllowedError to permission_denied and NotFoundError to media_unavailable', async () => {
+    const env = setupMediaE2eeEnvironment();
+    globalThis.RTCPeerConnection = function FakePc() {} as unknown as typeof RTCPeerConnection;
     const getUserMedia = vi
       .fn()
       .mockRejectedValueOnce(Object.assign(new Error('Denied'), { name: 'NotAllowedError' }))
@@ -96,7 +223,7 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
       configurable: true,
     });
 
-    const port = new BrowserMediaPort();
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
 
     expect(await port.startPreview()).toBe(false);
     expect(port.getSnapshot().error).toBe('permission_denied');
@@ -111,6 +238,7 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
   });
 
   it('creates RTCPeerConnection with empty iceServers (zero external STUN requests), enumerates devices, and attaches callId + sha-256 dtlsFingerprints to outbound offers', async () => {
+    const env = setupMediaE2eeEnvironment();
     setupFakeUserMedia();
 
     const rtcConfigs: RTCConfiguration[] = [];
@@ -120,16 +248,21 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
       onconnectionstatechange: (() => void) | null = null;
       connectionState = 'new';
       localDescription: RTCSessionDescriptionInit | null = null;
+      private readonly senders: Array<{ track: MediaStreamTrack; transform: unknown }> = [];
       constructor(config: RTCConfiguration) {
         rtcConfigs.push(config);
       }
       getSenders() {
-        return [];
+        return this.senders;
       }
       getReceivers() {
         return [];
       }
-      addTrack() {}
+      addTrack(track: MediaStreamTrack) {
+        const sender = { track, transform: null };
+        this.senders.push(sender);
+        return sender;
+      }
       createOffer() {
         return Promise.resolve({
           type: 'offer',
@@ -145,7 +278,8 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     globalThis.RTCPeerConnection = FakeRTCPeerConnection as unknown as typeof RTCPeerConnection;
 
     const sentSignals: CallSignal[] = [];
-    const port = new BrowserMediaPort();
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
+    port.setMediaE2eeContext(await createTestMediaE2eeContext());
     port.setSignalSender(async (s) => {
       sentSignals.push(s);
     });
@@ -161,16 +295,20 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     expect(started).toBe(true);
     expect(rtcConfigs).toHaveLength(1);
     expect(rtcConfigs[0].iceServers).toEqual([]);
+    expect((rtcConfigs[0] as Record<string, unknown>).encodedInsertableStreams).toBeUndefined();
+    expect(port.getSnapshot().mediaE2eeActive).toBe(true);
 
     const offerSig = sentSignals.find((s) => s.type === 'offer');
     expect(offerSig).toBeDefined();
     expect(offerSig?.callId).toBeTruthy();
     expect(offerSig?.dtlsFingerprints).toEqual([LOCAL_FP]);
 
+    await port.endCall();
     port.dispose();
   });
 
   it('passes configured iceServers to RTCPeerConnection, buffers and flushes early ICE candidates, and reports connection_failed on ICE failure', async () => {
+    const env = setupMediaE2eeEnvironment();
     setupFakeUserMedia();
 
     const createdPcs: Array<{
@@ -194,18 +332,23 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
       remoteDescription: RTCSessionDescriptionInit | null = null;
       readonly addedCandidates: RTCIceCandidateInit[] = [];
       readonly config: RTCConfiguration;
+      private readonly senders: Array<{ track: MediaStreamTrack; transform: unknown }> = [];
 
       constructor(config: RTCConfiguration) {
         this.config = config;
         createdPcs.push(this);
       }
       getSenders() {
-        return [];
+        return this.senders;
       }
       getReceivers() {
         return [];
       }
-      addTrack() {}
+      addTrack(track: MediaStreamTrack) {
+        const sender = { track, transform: null };
+        this.senders.push(sender);
+        return sender;
+      }
       createOffer() {
         return Promise.resolve({
           type: 'offer',
@@ -238,7 +381,8 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     globalThis.RTCPeerConnection = FakeRTCPeerConnection as unknown as typeof RTCPeerConnection;
 
     const sentSignals: CallSignal[] = [];
-    const port = new BrowserMediaPort();
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
+    port.setMediaE2eeContext(await createTestMediaE2eeContext());
     port.setSignalSender(async (s) => {
       sentSignals.push(s);
     });
@@ -314,6 +458,7 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
   });
 
   it('rejects remote SDP with SDES, weak hashes, or dtlsFingerprints mismatch before setRemoteDescription and aborts fail-closed', async () => {
+    const env = setupMediaE2eeEnvironment();
     const { fakeAudioTrack, fakeTrack } = setupFakeUserMedia();
 
     const setRemoteDescription = vi.fn().mockResolvedValue(undefined);
@@ -327,13 +472,18 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
       connectionState = 'new';
       localDescription: RTCSessionDescriptionInit | null = null;
       remoteDescription: RTCSessionDescriptionInit | null = null;
+      private readonly senders: Array<{ track: MediaStreamTrack; transform: unknown }> = [];
       getSenders() {
-        return [];
+        return this.senders;
       }
       getReceivers() {
         return [];
       }
-      addTrack() {}
+      addTrack(track: MediaStreamTrack) {
+        const sender = { track, transform: null };
+        this.senders.push(sender);
+        return sender;
+      }
       createOffer() {
         return Promise.resolve({
           type: 'offer',
@@ -350,7 +500,8 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     globalThis.RTCPeerConnection = FakeRTCPeerConnection as unknown as typeof RTCPeerConnection;
 
     const sentSignals: CallSignal[] = [];
-    const port = new BrowserMediaPort();
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
+    port.setMediaE2eeContext(await createTestMediaE2eeContext());
     port.setSignalSender(async (s) => {
       sentSignals.push(s);
     });
@@ -398,6 +549,7 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
   });
 
   it('verifies post-handshake DTLS certificates via getRemoteCertificates() + getStats() and closes fail-closed on mismatch or weak algorithm', async () => {
+    const env = setupMediaE2eeEnvironment();
     setupFakeUserMedia();
 
     const validRemoteDer = new Uint8Array([0x10, 0x20, 0x30, 0x40, 0x50]);
@@ -423,6 +575,11 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
       connectionState: RTCPeerConnectionState = 'new';
       localDescription: RTCSessionDescriptionInit | null = null;
       remoteDescription: RTCSessionDescriptionInit | null = null;
+      private readonly senders: Array<{
+        track: MediaStreamTrack;
+        transport: ControllableTransport;
+        transform: unknown;
+      }> = [];
 
       constructor() {
         transportObj = {
@@ -434,12 +591,16 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
         };
       }
       getSenders() {
-        return [{ transport: transportObj }];
+        return this.senders;
       }
       getReceivers() {
         return [];
       }
-      addTrack() {}
+      addTrack(track: MediaStreamTrack) {
+        const sender = { track, transport: transportObj, transform: null };
+        this.senders.push(sender);
+        return sender;
+      }
       createOffer() {
         return Promise.resolve({
           type: 'offer',
@@ -475,7 +636,8 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     globalThis.RTCPeerConnection = FakeRTCPeerConnection as unknown as typeof RTCPeerConnection;
 
     const sentSignals: CallSignal[] = [];
-    const port = new BrowserMediaPort();
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
+    port.setMediaE2eeContext(await createTestMediaE2eeContext());
     port.setSignalSender(async (s) => {
       sentSignals.push(s);
     });
@@ -552,6 +714,7 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
   });
 
   it('fails closed when connectionState reaches connected without any verifiable remote certificate', async () => {
+    const env = setupMediaE2eeEnvironment();
     setupFakeUserMedia();
     const closeMock = vi.fn();
 
@@ -563,13 +726,18 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
       connectionState: RTCPeerConnectionState = 'new';
       localDescription: RTCSessionDescriptionInit | null = null;
       remoteDescription: RTCSessionDescriptionInit | null = null;
+      private readonly senders: Array<{ track: MediaStreamTrack; transform: unknown }> = [];
       getSenders() {
-        return [];
+        return this.senders;
       }
       getReceivers() {
         return [];
       }
-      addTrack() {}
+      addTrack(track: MediaStreamTrack) {
+        const sender = { track, transform: null };
+        this.senders.push(sender);
+        return sender;
+      }
       createOffer() {
         return Promise.resolve({
           type: 'offer',
@@ -599,7 +767,8 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     } as unknown as typeof RTCPeerConnection;
 
     const sentSignals: CallSignal[] = [];
-    const port = new BrowserMediaPort();
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
+    port.setMediaE2eeContext(await createTestMediaE2eeContext());
     port.setSignalSender(async (s) => {
       sentSignals.push(s);
     });
@@ -621,6 +790,240 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     });
     expect(closeMock).toHaveBeenCalledTimes(1);
     expect(port.getSnapshot().phase).toBe('idle');
+    expect(port.getSnapshot().dtlsVerified).toBe(false);
+
+    port.dispose();
+  });
+
+  it('fails closed with media_e2ee_unsupported when RTCRtpScriptTransform, Worker ACK, or mediaE2eeContext is missing (without creating RTCPeerConnection)', async () => {
+    setupFakeUserMedia();
+    const pcConstructorSpy = vi.fn();
+    globalThis.RTCPeerConnection = class SpyPc {
+      constructor() {
+        pcConstructorSpy();
+      }
+    } as unknown as typeof RTCPeerConnection;
+
+    // 1. Missing RTCRtpScriptTransform
+    setupMediaE2eeEnvironment();
+    Reflect.deleteProperty(globalThis, 'RTCRtpScriptTransform');
+    const unsupportedPort = new BrowserMediaPort();
+    unsupportedPort.setMediaE2eeContext(await createTestMediaE2eeContext());
+    expect(unsupportedPort.getSnapshot().mediaE2eeSupported).toBe(false);
+    expect(await unsupportedPort.startPreview()).toBe(false);
+    expect(unsupportedPort.getSnapshot().error).toBe('media_e2ee_unsupported');
+    expect(await unsupportedPort.startCall({ localParticipantId: 'host-1' })).toBe(false);
+    expect(unsupportedPort.getSnapshot().error).toBe('media_e2ee_unsupported');
+    expect(pcConstructorSpy).not.toHaveBeenCalled();
+
+    // 2. Missing mediaE2eeContext (e.g. pre-SAS)
+    const envOk = setupMediaE2eeEnvironment();
+    const noCtxPort = new BrowserMediaPort({ workerFactory: envOk.workerFactory });
+    expect(await noCtxPort.startCall({ localParticipantId: 'host-1' })).toBe(false);
+    expect(noCtxPort.getSnapshot().error).toBe('media_e2ee_unsupported');
+    expect(pcConstructorSpy).not.toHaveBeenCalled();
+
+    // 3. Worker fails to ACK ping within timeout
+    const envTimeout = setupMediaE2eeEnvironment({ failPingAck: true });
+    const timeoutPort = new BrowserMediaPort({
+      workerFactory: envTimeout.workerFactory,
+      workerAckTimeoutMs: 40,
+    });
+    timeoutPort.setMediaE2eeContext(await createTestMediaE2eeContext());
+    expect(await timeoutPort.startCall({ localParticipantId: 'host-1' })).toBe(false);
+    expect(timeoutPort.getSnapshot().error).toBe('media_e2ee_unsupported');
+    expect(pcConstructorSpy).not.toHaveBeenCalled();
+    expect(envTimeout.createdWorkers[0].terminate).toHaveBeenCalledTimes(1);
+
+    unsupportedPort.dispose();
+    noCtxPort.dispose();
+    timeoutPort.dispose();
+  });
+
+  it('attaches sender.transform before setLocalDescription, receiver.transform synchronously in ontrack, preserves transforms across replaceTrack() + generateKeyFrame(), rotates keys on epoch change, and terminates Worker on endCall', async () => {
+    const env = setupMediaE2eeEnvironment();
+    setupFakeUserMedia();
+
+    const eventsOrder: string[] = [];
+    const replacedVideoTracks: unknown[] = [];
+    const replacedAudioTracks: unknown[] = [];
+    const closeMock = vi.fn();
+
+    interface TrackedSender {
+      track: MediaStreamTrack | null;
+      transform: unknown;
+      replaceTrack: (next: MediaStreamTrack | null) => Promise<void>;
+    }
+    interface TrackedReceiver {
+      track: MediaStreamTrack;
+      transform: unknown;
+    }
+
+    let activePc: {
+      senders: TrackedSender[];
+      receivers: TrackedReceiver[];
+      transceivers: Array<{ sender: TrackedSender; receiver: TrackedReceiver }>;
+      ontrack: ((ev: RTCTrackEvent) => void) | null;
+    } | null = null;
+
+    class FullLifecyclePeerConnection {
+      onicecandidate: ((ev: RTCPeerConnectionIceEvent) => void) | null = null;
+      ontrack: ((ev: RTCTrackEvent) => void) | null = null;
+      oniceconnectionstatechange: (() => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      connectionState = 'new';
+      localDescription: RTCSessionDescriptionInit | null = null;
+      remoteDescription: RTCSessionDescriptionInit | null = null;
+      readonly senders: TrackedSender[] = [];
+      readonly receivers: TrackedReceiver[] = [];
+      readonly transceivers: Array<{ sender: TrackedSender; receiver: TrackedReceiver }> = [];
+
+      constructor() {
+        activePc = this;
+      }
+
+      getSenders() {
+        return this.senders;
+      }
+      getReceivers() {
+        return this.receivers;
+      }
+      getTransceivers() {
+        return this.transceivers;
+      }
+      addTrack(track: MediaStreamTrack) {
+        const sender: TrackedSender = {
+          track,
+          transform: null,
+          replaceTrack: async (next) => {
+            sender.track = next;
+            if (track.kind === 'video') {
+              replacedVideoTracks.push(next);
+            } else {
+              replacedAudioTracks.push(next);
+            }
+          },
+        };
+        const receiver: TrackedReceiver = {
+          track: { kind: track.kind } as MediaStreamTrack,
+          transform: null,
+        };
+        this.senders.push(sender);
+        this.receivers.push(receiver);
+        this.transceivers.push({ sender, receiver });
+        return sender;
+      }
+      createOffer() {
+        eventsOrder.push(
+          `createOffer:transforms=${this.senders.every((s) => s.transform !== null)}`,
+        );
+        return Promise.resolve({
+          type: 'offer',
+          sdp: makeValidSdp('offer', LOCAL_FP),
+        } as RTCSessionDescriptionInit);
+      }
+      createAnswer() {
+        return Promise.resolve({
+          type: 'answer',
+          sdp: makeValidSdp('answer', LOCAL_FP),
+        } as RTCSessionDescriptionInit);
+      }
+      setLocalDescription(desc: RTCSessionDescriptionInit) {
+        eventsOrder.push(
+          `setLocalDescription:transforms=${this.senders.every((s) => s.transform !== null)}`,
+        );
+        this.localDescription = desc;
+        return Promise.resolve();
+      }
+      setRemoteDescription(desc: RTCSessionDescriptionInit) {
+        this.remoteDescription = desc;
+        return Promise.resolve();
+      }
+      close = closeMock;
+    }
+
+    globalThis.RTCPeerConnection = FullLifecyclePeerConnection as unknown as typeof RTCPeerConnection;
+
+    const screenTrack = { kind: 'video', stop: vi.fn(), onended: null };
+    const displayStream = {
+      getTracks: () => [screenTrack],
+      getVideoTracks: () => [screenTrack],
+      getAudioTracks: () => [],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator.mediaDevices, 'getDisplayMedia', {
+      value: vi.fn().mockResolvedValue(displayStream),
+      configurable: true,
+    });
+
+    const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
+    port.setMediaE2eeContext(await createTestMediaE2eeContext(0));
+
+    expect(await port.startCall({ localParticipantId: 'host-1' })).toBe(true);
+    expect(eventsOrder).toEqual([
+      'createOffer:transforms=true',
+      'setLocalDescription:transforms=true',
+    ]);
+
+    const initialAudioTransform = activePc!.senders.find((s) => s.track?.kind === 'audio')?.transform;
+    const initialVideoTransform = activePc!.senders.find((s) => s.track?.kind === 'video')?.transform;
+    expect(initialAudioTransform).toBeTruthy();
+    expect(initialVideoTransform).toBeTruthy();
+
+    // Simulate synchronous receiver.transform attachment inside ontrack
+    const remoteReceiver = { track: { kind: 'video' }, transform: null };
+    const remoteStream = {} as MediaStream;
+    activePc!.ontrack?.({
+      track: remoteReceiver.track as MediaStreamTrack,
+      receiver: remoteReceiver as unknown as RTCRtpReceiver,
+      streams: [remoteStream],
+    } as unknown as RTCTrackEvent);
+    expect(remoteReceiver.transform).toBeTruthy();
+
+    // Even if videoSender.track temporarily becomes null, explicit sender tracking still works
+    const videoSender = activePc!.senders.find((s) => s.track?.kind === 'video')!;
+    videoSender.track = null;
+
+    // Screen share + stopScreenShare preserve exact sender.transform & request key frame
+    expect(await port.startScreenShare()).toBe(true);
+    expect(replacedVideoTracks).toContain(screenTrack);
+    expect(videoSender.transform).toBe(initialVideoTransform);
+
+    await port.stopScreenShare();
+    expect(videoSender.transform).toBe(initialVideoTransform);
+
+    // Camera & microphone selection preserves transforms and requests keyframe for video
+    await port.selectCamera('cam-2');
+    await port.selectMicrophone('mic-2');
+    expect(replacedAudioTracks.length).toBeGreaterThan(0);
+    expect(videoSender.transform).toBe(initialVideoTransform);
+
+    const worker = env.createdWorkers[0];
+    expect(worker.posted.some((m) => m.type === 'generate_key_frame')).toBe(true);
+
+    // Epoch change triggers key rotation (keyGeneration 1) in Worker
+    port.setMediaE2eeContext(await createTestMediaE2eeContext(1));
+    await vi.waitFor(() => {
+      expect(
+        worker.posted.some((m) => m.type === 'set_keys' && m.bundle.keyGeneration === 1),
+      ).toBe(true);
+    });
+
+    // Renegotiation offer with a new receiver attaches transform
+    const newReceiver = { track: { kind: 'video' }, transform: null } as unknown as TrackedReceiver;
+    activePc!.receivers.push(newReceiver);
+    await port.handleSignal({
+      type: 'offer',
+      fromId: 'peer-1',
+      dtlsFingerprints: [REMOTE_FP],
+      payload: { type: 'offer', sdp: makeValidSdp('renegotiate', REMOTE_FP) },
+    });
+    expect(newReceiver.transform).toBeTruthy();
+
+    // endCall destroys Worker and clears active media E2EE state
+    await port.endCall();
+    expect(worker.posted.some((m) => m.type === 'destroy')).toBe(true);
+    expect(worker.terminate).toHaveBeenCalledTimes(1);
+    expect(port.getSnapshot().mediaE2eeActive).toBe(false);
     expect(port.getSnapshot().dtlsVerified).toBe(false);
 
     port.dispose();

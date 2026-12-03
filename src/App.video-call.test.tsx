@@ -1,4 +1,4 @@
-import { render, waitFor, within } from '@testing-library/react';
+import { act, render, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -420,5 +420,86 @@ describe('Video Call flow (Normal Mode)', () => {
     });
     expect(torIceSpy).not.toHaveBeenCalled();
     expect(torMedia.getIceServers()).toEqual([]);
+  });
+
+  it('displays distinct honest badges for Ephemeral Messages vs Video Call E2EE + DTLS and blocks fail-closed when media E2EE is unsupported', async () => {
+    const hostMedia = new FakeMediaPort();
+    const { user, host, guest, hostView } = await setupConnectedPair({ hostMedia });
+
+    const header = host.getByRole('banner');
+    // Messages E2EE badge is scoped to Ephemeral Messages PQ/T + SAS; no media E2EE badge yet
+    expect(header.querySelector('[data-e2ee-state="verified"]')).toHaveTextContent(
+      /mensagens efêmeras e2ee \(pq\/t\)/i,
+    );
+    expect(header.querySelector('[data-media-e2ee-state]')).not.toBeInTheDocument();
+
+    // Open preview -> shows honest media E2EE ready notice
+    await user.click(host.getByRole('button', { name: /iniciar chamada de vídeo/i }));
+    const previewDialog = await host.findByRole('dialog', {
+      name: /pré-visualização antes da chamada/i,
+    });
+    expect(previewDialog.querySelector('[data-media-e2ee-preview="ready"]')).toBeInTheDocument();
+    await user.click(within(previewDialog).getByRole('button', { name: /entrar com vídeo/i }));
+
+    const stage = await host.findByRole('region', { name: /iniciar chamada de vídeo/i });
+    // Before DTLS verification completes, Video Call badge honestly shows verifying (never premature green)
+    expect(header.querySelector('[data-media-e2ee-state="verifying"]')).toBeInTheDocument();
+    expect(stage.querySelector('[data-media-e2ee-state="verifying"]')).toBeInTheDocument();
+    expect(host.queryByText(/vídeo e2ee ativa \+ dtls-srtp/i)).not.toBeInTheDocument();
+
+    // Once DTLS verifies alongside active Worker E2EE -> green Video E2EE + DTLS-SRTP badge appears
+    act(() => {
+      hostMedia.simulateDtlsVerified(true);
+    });
+    await waitFor(() => {
+      expect(header.querySelector('[data-media-e2ee-state="verified"]')).toHaveTextContent(
+        /vídeo e2ee ativa \+ dtls-srtp/i,
+      );
+      expect(stage.querySelector('[data-media-e2ee-state="verified"]')).toHaveTextContent(
+        /vídeo e2ee ativa \+ dtls-srtp/i,
+      );
+    });
+
+    // If media E2EE worker becomes inactive, badge immediately degrades to blocked (never stays green)
+    act(() => {
+      hostMedia.simulateMediaE2eeActive(false);
+    });
+    await waitFor(() => {
+      expect(header.querySelector('[data-media-e2ee-state="blocked"]')).toBeInTheDocument();
+      expect(stage.querySelector('[data-media-e2ee-state="blocked"]')).toBeInTheDocument();
+    });
+
+    await user.click(host.getByRole('button', { name: /encerrar chamada/i }));
+    hostView.unmount();
+
+    // Unsupported browser / missing RTCRtpScriptTransform -> fail-closed alert + blocked badge, Ephemeral Messages intact
+    const unsupportedHostMedia = new FakeMediaPort({ mediaE2eeUnsupported: true });
+    const unsupportedPair = await setupConnectedPair({ hostMedia: unsupportedHostMedia });
+    const uHeader = unsupportedPair.host.getByRole('banner');
+    expect(uHeader.querySelector('[data-media-e2ee-state="blocked"]')).toBeInTheDocument();
+
+    await unsupportedPair.user.click(
+      unsupportedPair.host.getByRole('button', { name: /iniciar chamada de vídeo/i }),
+    );
+    await waitFor(() => {
+      const alert = unsupportedPair.host.getByRole('alert');
+      expect(alert).toHaveAttribute('data-media-error', 'media_e2ee_unsupported');
+      expect(alert).toHaveTextContent(/rtcrtpscripttransform/i);
+    });
+    expect(
+      unsupportedPair.host.queryByRole('region', { name: /iniciar chamada de vídeo/i }),
+    ).not.toBeInTheDocument();
+
+    // Ephemeral messages continue working normally despite Video Call fail-closed block
+    await unsupportedPair.user.type(
+      unsupportedPair.host.getByLabelText(/^mensagem efêmera$/i),
+      'Texto protegido continua ativo!{enter}',
+    );
+    await waitFor(() => {
+      expect(
+        unsupportedPair.guest.getByText('Texto protegido continua ativo!'),
+      ).toBeInTheDocument();
+    });
+    void guest;
   });
 });

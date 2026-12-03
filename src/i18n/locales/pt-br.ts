@@ -62,6 +62,7 @@ export const ptBr: TranslationDictionary = {
     mediaConnectionFailed: 'Não foi possível estabelecer a chamada de vídeo. Você pode continuar trocando mensagens efêmeras.',
     mediaConnectionFailedNoTurn: 'A Chamada de Vídeo P2P foi bloqueada por NAT ou firewall (sem servidor TURN configurado nesta Instância). Suas Mensagens Efêmeras em texto continuam funcionando normalmente.',
     mediaDtlsFingerprintMismatch: 'Falha na verificação do certificado DTLS da Chamada de Vídeo (possível adulteração). A chamada foi encerrada por segurança.',
+    mediaE2eeUnsupported: 'Este navegador ou contexto não suporta E2EE de mídia via RTCRtpScriptTransform em Web Worker. A Chamada de Vídeo foi bloqueada por segurança; suas Mensagens Efêmeras continuam protegidas.',
     screenShareDenied: 'Compartilhamento de tela cancelado ou não autorizado.',
   },
   room: {
@@ -129,7 +130,7 @@ export const ptBr: TranslationDictionary = {
   },
   e2ee: {
     protectedBadge: 'Cifrado ponta a ponta',
-    verifiedBadge: 'Autenticado ponta a ponta',
+    verifiedBadge: 'Mensagens Efêmeras E2EE (PQ/T) · Autenticado ponta a ponta',
     pendingBadge: 'Verificação SAS pendente',
     waitingBadge: 'Aguardando participante',
     verifyAction: 'Verificar código SAS',
@@ -198,6 +199,11 @@ export const ptBr: TranslationDictionary = {
     peerMuted: (name) => `${name} silenciou o microfone`,
     peerCameraOff: (name) => `${name} desligou a câmera`,
     peerLeftCall: (name) => `${name} saiu da chamada de vídeo`,
+    mediaE2eeVerifiedBadge: 'Vídeo E2EE ativa + DTLS-SRTP',
+    mediaE2eeVerifyingBadge: 'E2EE de mídia ativa · validando DTLS…',
+    mediaE2eeBlockedBadge: 'E2EE de mídia indisponível (bloqueado)',
+    previewMediaE2eeReady: 'Áudio, vídeo e tela serão cifrados em Web Worker (AES-256-GCM) antes da transmissão + DTLS-SRTP.',
+    previewMediaE2eeBlocked: 'Este navegador não suporta RTCRtpScriptTransform em Web Worker. A Chamada de Vídeo permanece bloqueada (fail-closed).',
   },
   torMode: {
     badge: 'Modo Tor',
