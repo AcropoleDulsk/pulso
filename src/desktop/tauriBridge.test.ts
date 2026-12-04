@@ -47,4 +47,51 @@ describe('tauriBridge', () => {
       url: 'http://127.0.0.1:41000',
     });
   });
+
+  it('refuses TURN connectivity probe in Tor flavor without creating RTCPeerConnection and delegates in Local flavor', async () => {
+    const rtcSpy = vi.fn();
+    const prevRtc = globalThis.RTCPeerConnection;
+    globalThis.RTCPeerConnection = rtcSpy as unknown as typeof RTCPeerConnection;
+
+    try {
+      const invokeTor = vi.fn().mockResolvedValue({
+        flavor: 'tor',
+        appVersion: '0.1.0',
+        torVersion: '16.0',
+      });
+      (window as unknown as Record<string, unknown>).__TAURI__ = {
+        core: { invoke: invokeTor },
+        event: { listen: vi.fn().mockResolvedValue(() => {}) },
+      };
+
+      const torBridge = createTauriDesktopBridge();
+      const torProbe = await torBridge.probeTurnConnectivity?.({
+        turnUrls: ['turn:turn.cloudflare.com:3478?transport=udp'],
+        turnUsername: 'u',
+        turnCredential: 'p',
+      });
+      expect(torProbe).toEqual({ ok: false, code: 'unavailable' });
+      expect(rtcSpy).not.toHaveBeenCalled();
+
+      const invokeLocal = vi.fn().mockResolvedValue({
+        flavor: 'local',
+        appVersion: '0.1.0',
+      });
+      (window as unknown as Record<string, unknown>).__TAURI__ = {
+        core: { invoke: invokeLocal },
+        event: { listen: vi.fn().mockResolvedValue(() => {}) },
+      };
+
+      const localBridge = createTauriDesktopBridge();
+      const localInvalid = await localBridge.probeTurnConnectivity?.({
+        turnUrls: ['stun:stun.l.google.com:19302'],
+        turnUsername: 'u',
+        turnCredential: 'p',
+      });
+      expect(localInvalid).toEqual({ ok: false, code: 'invalid_url' });
+      expect(rtcSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.RTCPeerConnection = prevRtc;
+    }
+  });
 });

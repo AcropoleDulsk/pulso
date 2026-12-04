@@ -1,6 +1,6 @@
 import type { Locale } from '../domain/types';
 import type { TurnPresetId } from './turnPresets';
-import type { TorBootstrapPhase } from './types';
+import type { TorBootstrapPhase, TurnNegotiatedProtocol } from './types';
 
 export interface DesktopDictionary {
   flavorTorTitle: string;
@@ -66,6 +66,13 @@ export interface DesktopDictionary {
     turnCredentialLabel: string;
     turnSecretLabel: string;
     turnPresets: Record<TurnPresetId, { label: string; hint: string; urlsPlaceholder?: string }>;
+    testTurnButton: string;
+    testingTurnButton: string;
+    turnProbeSuccess: (protocol: TurnNegotiatedProtocol, latencyMs: number) => string;
+    turnProbeInvalidUrl: string;
+    turnProbeAuthFailed: string;
+    turnProbeTimeoutOrBlocked: string;
+    turnProbeUnavailable: string;
     tunnelActiveBadge: string;
     tunnelErrorNotice: (message: string) => string;
     localOnlyReadyNotice: string;
@@ -170,6 +177,18 @@ const PT_BR: DesktopDictionary = {
         urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
       },
     },
+    testTurnButton: 'Testar conectividade TURN',
+    testingTurnButton: 'Testando conectividade TURN…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `Conectividade TURN confirmada: candidato relay alocado via ${protocol} em ${latencyMs} ms.`,
+    turnProbeInvalidUrl:
+      'URL TURN malformada ou esquema não suportado. Use apenas endereços turn: ou turns: válidos (ex.: turn:servidor:3478?transport=udp).',
+    turnProbeAuthFailed:
+      'Falha de autenticação no servidor TURN: verifique a credencial ou o segredo TURN_SECRET informado.',
+    turnProbeTimeoutOrBlocked:
+      'Tempo limite esgotado ou bloqueio de rede/firewall: não foi possível alocar um candidato relay no servidor TURN.',
+    turnProbeUnavailable:
+      'WebRTC indisponível neste componente visual para testar a alocação relay agora.',
     tunnelActiveBadge: 'Túnel Cloudflare ativo',
     tunnelErrorNotice: (message) => `Túnel indisponível (${message}). A Instância segue acessível localmente em 127.0.0.1.`,
     localOnlyReadyNotice: 'Instância local ativa sem túnel externo. Abra a Sala no navegador padrão.',
@@ -274,6 +293,18 @@ const EN: DesktopDictionary = {
         urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
       },
     },
+    testTurnButton: 'Test TURN connectivity',
+    testingTurnButton: 'Testing TURN connectivity…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `TURN connectivity confirmed: relay candidate allocated over ${protocol} in ${latencyMs} ms.`,
+    turnProbeInvalidUrl:
+      'Malformed TURN URL or unsupported scheme. Use only valid turn: or turns: addresses (e.g., turn:server:3478?transport=udp).',
+    turnProbeAuthFailed:
+      'TURN server authentication failed: verify the credentials or TURN_SECRET entered.',
+    turnProbeTimeoutOrBlocked:
+      'Timed out or blocked by network/firewall: unable to allocate a relay candidate on the TURN server.',
+    turnProbeUnavailable:
+      'WebRTC is unavailable in this runtime to test relay allocation right now.',
     tunnelActiveBadge: 'Cloudflare tunnel active',
     tunnelErrorNotice: (message) => `Tunnel unavailable (${message}). The Instance remains accessible locally at 127.0.0.1.`,
     localOnlyReadyNotice: 'Local Instance active without external tunnel. Open the Room in your default browser.',
@@ -378,6 +409,18 @@ const ES: DesktopDictionary = {
         urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
       },
     },
+    testTurnButton: 'Probar conectividad TURN',
+    testingTurnButton: 'Probando conectividad TURN…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `Conectividad TURN confirmada: candidato relay asignado vía ${protocol} en ${latencyMs} ms.`,
+    turnProbeInvalidUrl:
+      'URL TURN malformada o esquema no admitido. Usa solo direcciones turn: o turns: válidas (ej.: turn:servidor:3478?transport=udp).',
+    turnProbeAuthFailed:
+      'Error de autenticación en el servidor TURN: verifica las credenciales o el secreto TURN_SECRET ingresado.',
+    turnProbeTimeoutOrBlocked:
+      'Tiempo de espera agotado o bloqueo de red/firewall: no se pudo asignar un candidato relay en el servidor TURN.',
+    turnProbeUnavailable:
+      'WebRTC no está disponible en este entorno para probar la asignación relay ahora.',
     tunnelActiveBadge: 'Túnel Cloudflare activo',
     tunnelErrorNotice: (message) => `Túnel no disponible (${message}). La Instancia sigue accesible localmente en 127.0.0.1.`,
     localOnlyReadyNotice: 'Instancia local activa sin túnel externo. Abre la Sala en tu navegador predeterminado.',
@@ -482,6 +525,18 @@ const ZH_CN: DesktopDictionary = {
         urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
       },
     },
+    testTurnButton: '测试 TURN 连通性',
+    testingTurnButton: '正在测试 TURN 连通性…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `TURN 连通性已确认：已通过 ${protocol} 分配 relay 候选，延迟 ${latencyMs} ms。`,
+    turnProbeInvalidUrl:
+      'TURN URL 格式无效或协议不受支持。请仅使用有效的 turn: 或 turns: 地址（例如：turn:server:3478?transport=udp）。',
+    turnProbeAuthFailed:
+      'TURN 服务器认证失败：请检查填写的凭据或 TURN_SECRET。',
+    turnProbeTimeoutOrBlocked:
+      '连接超时或被网络/防火墙拦截：无法在 TURN 服务器上分配 relay 候选。',
+    turnProbeUnavailable:
+      '当前运行环境不支持 WebRTC，暂时无法测试 relay 分配。',
     tunnelActiveBadge: 'Cloudflare 隧道运行中',
     tunnelErrorNotice: (message) => `隧道不可用（${message}）。实例仍可在本地 127.0.0.1 访问。`,
     localOnlyReadyNotice: '本地实例已启动（未开启外部隧道）。请在默认浏览器中打开房间。',

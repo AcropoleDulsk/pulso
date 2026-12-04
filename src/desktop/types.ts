@@ -90,6 +90,26 @@ export interface DesktopTurnConfig {
   turnSecret?: string;
 }
 
+export type TurnNegotiatedProtocol = 'UDP' | 'TCP' | 'TLS';
+
+export type TurnProbeErrorCode =
+  | 'invalid_url'
+  | 'auth_failed'
+  | 'timeout_or_blocked'
+  | 'cancelled'
+  | 'unavailable';
+
+export type TurnProbeResult =
+  | {
+      ok: true;
+      protocol: TurnNegotiatedProtocol;
+      latencyMs: number;
+    }
+  | {
+      ok: false;
+      code: TurnProbeErrorCode;
+    };
+
 export interface StartTorInstanceInput {
   bridgeMode: TorBridgeMode;
   customBridges?: string;
@@ -114,6 +134,10 @@ export interface DesktopBridge {
   stopAndPurge: () => Promise<{ purgedDataDir?: boolean }>;
   openInBrowser: (url: string) => Promise<void>;
   checkUpdatesManual?: () => Promise<DesktopUpdateCheckResult | null>;
+  probeTurnConnectivity?: (
+    config: DesktopTurnConfig,
+    signal?: AbortSignal,
+  ) => Promise<TurnProbeResult>;
   subscribeSidecarEvents: (listener: (event: SidecarEvent) => void) => () => void;
   subscribeLifecycleEvents: (listener: (event: DesktopLifecycleEvent) => void) => () => void;
 }

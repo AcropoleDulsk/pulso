@@ -1,3 +1,4 @@
+import { probeTurnConnectivity } from './turnProbe';
 import type {
   DesktopBridge,
   DesktopFlavorInfo,
@@ -155,6 +156,13 @@ export function createTauriDesktopBridge(): DesktopBridge {
         return null;
       }
       return fetchLatestReleaseManifest(info.appVersion);
+    },
+    probeTurnConnectivity: async (config, signal) => {
+      const info = cachedFlavorInfo ?? (await getFlavorInfo());
+      if (info.flavor === 'tor') {
+        return { ok: false, code: 'unavailable' };
+      }
+      return probeTurnConnectivity(config, { signal });
     },
     subscribeSidecarEvents: (listener) =>
       subscribeTauriEvent<SidecarEvent>('pulso://sidecar-event', listener),

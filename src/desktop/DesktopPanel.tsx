@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -21,12 +21,14 @@ import { I18nProvider, LOCALE_OPTIONS, useI18n } from '../i18n';
 import { ThemeProvider, useTheme } from '../theme/ThemeContext';
 import { getDesktopDictionary } from './i18n';
 import { createTauriDesktopBridge } from './tauriBridge';
+import { hasTurnUrlScheme, hasValidTurnUrl } from './turnProbe';
 import type {
   DesktopBridge,
   DesktopFlavorInfo,
   SidecarEvent,
   TorBootstrapPhase,
   TorBridgeMode,
+  TurnProbeResult,
 } from './types';
 import {
   DEFAULT_TURN_PRESET_ID,
@@ -34,6 +36,7 @@ import {
   buildTurnConfigFromPreset,
   createInitialTurnPresetDrafts,
   getTurnPresetDefinition,
+  parseTurnUrls,
   type TurnPresetDraft,
   type TurnPresetDraftMap,
   type TurnPresetId,
@@ -98,10 +101,34 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   const [turnDrafts, setTurnDrafts] = useState<TurnPresetDraftMap>(() =>
     createInitialTurnPresetDrafts(),
   );
+  const [testingTurn, setTestingTurn] = useState(false);
+  const [turnProbeResult, setTurnProbeResult] = useState<TurnProbeResult | null>(null);
+  const turnProbeAbortRef = useRef<AbortController | null>(null);
+  const turnProbeEpochRef = useRef(0);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
 
+  const abortActiveTurnProbe = () => {
+    turnProbeEpochRef.current += 1;
+    turnProbeAbortRef.current?.abort();
+    turnProbeAbortRef.current = null;
+  };
+
+  const cancelTurnProbe = (clearResult = true) => {
+    abortActiveTurnProbe();
+    setTestingTurn(false);
+    if (clearResult) {
+      setTurnProbeResult(null);
+    }
+  };
+
+  const handleSelectTurnPreset = (presetId: TurnPresetId) => {
+    cancelTurnProbe(true);
+    setTurnPreset(presetId);
+  };
+
   const updateActiveTurnDraft = (patch: Partial<TurnPresetDraft>) => {
+    cancelTurnProbe(true);
     setTurnDrafts((prev) => ({
       ...prev,
       [turnPreset]: {
@@ -113,6 +140,14 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
 
   const activeTurnPreset = getTurnPresetDefinition(turnPreset);
   const activeTurnDraft = turnDrafts[turnPreset];
+
+  useEffect(() => {
+    window.addEventListener('beforeunload', abortActiveTurnProbe);
+    return () => {
+      window.removeEventListener('beforeunload', abortActiveTurnProbe);
+      abortActiveTurnProbe();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -205,6 +240,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
       if (event.event === 'window_minimized_to_tray') {
         setTrayNoticeVisible(true);
       } else if (event.event === 'instance_reset') {
+        cancelTurnProbe(true);
         setState(INITIAL_STATE);
       }
     });
@@ -286,6 +322,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   };
 
   const handleStartLocal = async (enableTunnel: boolean) => {
+    cancelTurnProbe(true);
     setValidationError(null);
     const turnConfig = buildTurnConfigFromPreset(turnPreset, activeTurnDraft);
 
@@ -307,6 +344,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   };
 
   const handleStopAndPurge = async () => {
+    cancelTurnProbe(true);
     setState((prev) => ({ ...prev, phase: 'stopping' }));
     try {
       const result = await bridge.stopAndPurge();
@@ -323,6 +361,69 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
       }));
     }
   };
+
+  const handleTestTurnConnectivity = async () => {
+    if (isTorFlavor || !bridge.probeTurnConnectivity || testingTurn || !canStart) {
+      return;
+    }
+    const config = buildTurnConfigFromPreset(turnPreset, activeTurnDraft);
+    if (!config?.turnUrls?.length) {
+      return;
+    }
+
+    cancelTurnProbe(true);
+    const epoch = turnProbeEpochRef.current;
+    const controller = new AbortController();
+    turnProbeAbortRef.current = controller;
+    setTestingTurn(true);
+
+    try {
+      const result = await bridge.probeTurnConnectivity(config, controller.signal);
+      if (turnProbeEpochRef.current !== epoch || controller.signal.aborted) {
+        return;
+      }
+      if (!result.ok && result.code === 'cancelled') {
+        return;
+      }
+      setTurnProbeResult(result);
+    } catch {
+      if (turnProbeEpochRef.current === epoch && !controller.signal.aborted) {
+        setTurnProbeResult({ ok: false, code: 'timeout_or_blocked' });
+      }
+    } finally {
+      if (turnProbeEpochRef.current === epoch) {
+        turnProbeAbortRef.current = null;
+        setTestingTurn(false);
+      }
+    }
+  };
+
+  const activeTurnUrls = parseTurnUrls(activeTurnDraft.urlsText);
+  const showTurnTestButton =
+    !isTorFlavor && activeTurnPreset.credentialMode !== 'none' && hasTurnUrlScheme(activeTurnUrls);
+  const canTestTurn =
+    canStart &&
+    !testingTurn &&
+    hasValidTurnUrl(activeTurnUrls) &&
+    Boolean(bridge.probeTurnConnectivity);
+
+  const turnProbeErrorText =
+    turnProbeResult && !turnProbeResult.ok
+      ? (() => {
+          switch (turnProbeResult.code) {
+            case 'invalid_url':
+              return dt.local.turnProbeInvalidUrl;
+            case 'auth_failed':
+              return dt.local.turnProbeAuthFailed;
+            case 'unavailable':
+              return dt.local.turnProbeUnavailable;
+            case 'timeout_or_blocked':
+              return dt.local.turnProbeTimeoutOrBlocked;
+            case 'cancelled':
+              return null;
+          }
+        })()
+      : null;
 
   const handleCheckUpdates = async () => {
     if (isTorFlavor || !bridge.checkUpdatesManual || checkingUpdates) return;
@@ -651,7 +752,12 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 <button
                   type="button"
                   aria-expanded={advancedOpen}
-                  onClick={() => setAdvancedOpen((open) => !open)}
+                  onClick={() => {
+                    if (advancedOpen && testingTurn) {
+                      cancelTurnProbe(false);
+                    }
+                    setAdvancedOpen((open) => !open);
+                  }}
                   className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-semibold text-ink cursor-pointer"
                 >
                   <span>{dt.local.advancedOptionsToggle}</span>
@@ -695,7 +801,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                 name="turn-preset"
                                 value={preset.id}
                                 checked={isSelected}
-                                onChange={() => setTurnPreset(preset.id)}
+                                onChange={() => handleSelectTurnPreset(preset.id)}
                                 disabled={!canStart}
                                 className="mt-0.5 accent-accent"
                               />
@@ -783,6 +889,43 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                               disabled={!canStart}
                               className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
                             />
+                          </div>
+                        )}
+
+                        {showTurnTestButton && (
+                          <div className="flex flex-col gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleTestTurnConnectivity()}
+                              disabled={!canTestTurn}
+                              className="inline-flex min-h-[36px] items-center justify-center gap-2 self-start rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              {testingTurn && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              )}
+                              {testingTurn ? dt.local.testingTurnButton : dt.local.testTurnButton}
+                            </button>
+
+                            {turnProbeResult && turnProbeResult.ok && (
+                              <p
+                                role="status"
+                                className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                              >
+                                {dt.local.turnProbeSuccess(
+                                  turnProbeResult.protocol,
+                                  turnProbeResult.latencyMs,
+                                )}
+                              </p>
+                            )}
+
+                            {turnProbeErrorText && (
+                              <div
+                                role="alert"
+                                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+                              >
+                                {turnProbeErrorText}
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>

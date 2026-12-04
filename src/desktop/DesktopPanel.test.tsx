@@ -1,6 +1,6 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, render, screen, waitFor, within } from '../test/render';
 import { DesktopPanel } from './DesktopPanel';
 import { fetchLatestReleaseManifest } from './tauriBridge';
 import type { DesktopBridge, DesktopFlavor, DesktopLifecycleEvent, SidecarEvent } from './types';
@@ -15,6 +15,7 @@ interface MockDesktopBridgeHandle {
   stopAndPurge: ReturnType<typeof vi.fn>;
   openInBrowser: ReturnType<typeof vi.fn>;
   checkUpdatesManual: ReturnType<typeof vi.fn>;
+  probeTurnConnectivity: ReturnType<typeof vi.fn>;
 }
 
 function createMockBridge(
@@ -34,6 +35,11 @@ function createMockBridge(
     releaseUrl: 'https://github.com/gugaucb/pulso/releases/tag/v0.2.0',
     updateAvailable: true,
   });
+  const probeTurnConnectivity = vi.fn().mockResolvedValue({
+    ok: true,
+    protocol: 'TLS',
+    latencyMs: 42,
+  });
 
   const bridge: DesktopBridge = {
     getFlavorInfo: vi.fn().mockResolvedValue({
@@ -47,6 +53,7 @@ function createMockBridge(
     stopAndPurge,
     openInBrowser,
     checkUpdatesManual,
+    ...(flavor === 'local' ? { probeTurnConnectivity } : {}),
     subscribeSidecarEvents: (listener) => {
       sidecarListeners.add(listener);
       return () => sidecarListeners.delete(listener);
@@ -75,6 +82,7 @@ function createMockBridge(
     stopAndPurge,
     openInBrowser,
     checkUpdatesManual,
+    probeTurnConnectivity,
   };
 }
 
@@ -523,5 +531,176 @@ describe('DesktopPanel', () => {
     expect(screen.queryByText(/cloudflare realtime turn/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/urls turn/i)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/turn_secret/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /testar conectividade turn/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows Testar conectividade TURN only when a turn:/turns: URL is entered, never auto-probes, and disables while invalid or running', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+    let resolveProbe!: (value: { ok: true; protocol: 'UDP'; latencyMs: number }) => void;
+    mock.probeTurnConnectivity.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveProbe = resolve;
+        }),
+    );
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    // Zero automatic probes on mount
+    expect(mock.probeTurnConnectivity).not.toHaveBeenCalled();
+
+    // Expand advanced options -> still zero probes and button hidden under Nenhum
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    expect(mock.probeTurnConnectivity).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole('button', { name: /testar conectividade turn/i }),
+    ).not.toBeInTheDocument();
+
+    // Select generic preset (empty URLs) -> button still hidden
+    await user.click(screen.getByRole('radio', { name: /turn genérico/i }));
+    expect(
+      screen.queryByRole('button', { name: /testar conectividade turn/i }),
+    ).not.toBeInTheDocument();
+
+    // Type incomplete turn: URL -> button appears but disabled
+    const urlsInput = screen.getByLabelText(/urls turn/i);
+    await user.type(urlsInput, 'turn:');
+    const testButton = screen.getByRole('button', { name: /testar conectividade turn/i });
+    expect(testButton).toBeDisabled();
+    expect(mock.probeTurnConnectivity).not.toHaveBeenCalled();
+
+    // Complete valid URL and credentials -> button enabled, still zero auto-probes
+    await user.type(urlsInput, 'relay.example.org:3478?transport=udp');
+    await user.type(screen.getByLabelText(/usuário turn/i), 'alice');
+    await user.type(screen.getByLabelText(/credencial turn/i), 'super-secret-token');
+    expect(testButton).toBeEnabled();
+    expect(mock.probeTurnConnectivity).not.toHaveBeenCalled();
+
+    // Click triggers on-demand probe and disables button while running
+    await user.click(testButton);
+    expect(mock.probeTurnConnectivity).toHaveBeenCalledTimes(1);
+    expect(mock.probeTurnConnectivity).toHaveBeenCalledWith(
+      {
+        turnUrls: ['turn:relay.example.org:3478?transport=udp'],
+        turnUsername: 'alice',
+        turnCredential: 'super-secret-token',
+      },
+      expect.any(AbortSignal),
+    );
+    expect(
+      screen.getByRole('button', { name: /testando conectividade turn/i }),
+    ).toBeDisabled();
+
+    resolveProbe({ ok: true, protocol: 'UDP', latencyMs: 37 });
+    await waitFor(() => {
+      expect(
+        screen.getByText(/conectividade turn confirmada: candidato relay alocado via udp em 37 ms/i),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /testar conectividade turn/i })).toBeEnabled();
+    expect(document.body.textContent).not.toContain('super-secret-token');
+  });
+
+  it('displays localized diagnostics for auth_failed, invalid_url, and timeout_or_blocked without leaking secrets across all 4 locales', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    await user.click(screen.getByRole('radio', { name: /coturn próprio \(turn_secret\)/i }));
+    await user.type(screen.getByLabelText(/urls turn/i), 'turn:coturn.example.org:3478?transport=udp');
+    await user.type(screen.getByLabelText(/^segredo compartilhado turn_secret$/i), 'top-ram-secret-99');
+
+    // Auth failure in PT-BR
+    mock.probeTurnConnectivity.mockResolvedValueOnce({ ok: false, code: 'auth_failed' });
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        /falha de autenticação no servidor turn/i,
+      );
+    });
+    expect(document.body.textContent).not.toContain('top-ram-secret-99');
+
+    // Timeout/block in EN
+    const localeSelect = screen.getByLabelText(/idioma/i);
+    await user.selectOptions(localeSelect, 'en');
+    mock.probeTurnConnectivity.mockResolvedValueOnce({ ok: false, code: 'timeout_or_blocked' });
+    await user.click(screen.getByRole('button', { name: /test turn connectivity/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/timed out or blocked/i);
+    });
+
+    // Invalid URL in ES
+    await user.selectOptions(localeSelect, 'es');
+    mock.probeTurnConnectivity.mockResolvedValueOnce({ ok: false, code: 'invalid_url' });
+    await user.click(screen.getByRole('button', { name: /probar conectividad turn/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/url turn malformada/i);
+    });
+
+    // Success in ZH-CN
+    await user.selectOptions(localeSelect, 'zh-CN');
+    mock.probeTurnConnectivity.mockResolvedValueOnce({ ok: true, protocol: 'TLS', latencyMs: 64 });
+    await user.click(screen.getByRole('button', { name: /测试 turn 连通性/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/TURN 连通性已确认.*TLS.*64 ms/i)).toBeInTheDocument();
+    });
+
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    expect(window.sessionStorage?.length ?? 0).toBe(0);
+  });
+
+  it('aborts an in-flight TURN probe cleanly when editing fields, starting the instance, or unmounting', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+    const capturedSignals: AbortSignal[] = [];
+    mock.probeTurnConnectivity.mockImplementation(
+      (_cfg: unknown, signal?: AbortSignal) =>
+        new Promise((resolve) => {
+          if (signal) {
+            capturedSignals.push(signal);
+            signal.addEventListener('abort', () => resolve({ ok: false, code: 'cancelled' }), {
+              once: true,
+            });
+          }
+        }),
+    );
+
+    const view = render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    await user.click(screen.getByRole('radio', { name: /cloudflare realtime turn/i }));
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+
+    expect(capturedSignals).toHaveLength(1);
+    expect(capturedSignals[0].aborted).toBe(false);
+
+    // Editing credential cancels active probe
+    await user.type(screen.getByLabelText(/usuário turn/i), 'u');
+    expect(capturedSignals[0].aborted).toBe(true);
+
+    // Trigger another probe then start local instance -> cancels active probe cleanly
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    expect(capturedSignals).toHaveLength(2);
+    expect(capturedSignals[1].aborted).toBe(false);
+
+    await user.click(screen.getByRole('button', { name: /iniciar apenas local/i }));
+    expect(capturedSignals[1].aborted).toBe(true);
+
+    // Reset back to idle, trigger another probe then unmount -> cancels cleanly
+    mock.emitSidecarEvent({ event: 'stopped', purgedDataDir: false });
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    expect(capturedSignals).toHaveLength(3);
+    expect(capturedSignals[2].aborted).toBe(false);
+
+    view.unmount();
+    expect(capturedSignals[2].aborted).toBe(true);
   });
 });
