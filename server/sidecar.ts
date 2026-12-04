@@ -3,8 +3,14 @@ import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
+import type { CloudflareTurnResolveResult } from '../shared/cloudflareTurnValidation';
 import type { IceServerConfig, RuntimeInfo } from '../shared/protocol';
 import { createServer, resolveDefaultStaticDir } from './app';
+import {
+  DEFAULT_CLOUDFLARE_PROBE_TTL_SECONDS,
+  DEFAULT_CLOUDFLARE_TURN_TTL_SECONDS,
+  requestCloudflareTurnCredentials,
+} from './cloudflareTurn';
 import type { Clock } from './clock';
 import { resolvePort } from './config';
 import { buildIceServers } from './iceConfig';
@@ -19,6 +25,8 @@ import { startTorServer, type TorControllerLike, type TorServerHandle } from './
 import { CloudflaredAdapter } from './tunnel/cloudflaredAdapter';
 import { applyTunnelStateToRuntimeInfo, type TunnelAdapter } from './tunnel/tunnelAdapter';
 
+declare const __PULSO_ENABLE_CLOUDFLARE_TURN__: boolean | undefined;
+
 const DEFAULT_LOOPBACK_HOST = '127.0.0.1';
 
 export type SidecarMode = 'tor' | 'local';
@@ -30,6 +38,8 @@ export interface SidecarTurnConfig {
   turnTtlSeconds?: number;
   turnUsername?: string;
   turnCredential?: string;
+  cloudflareTurnKeyId?: string;
+  cloudflareApiToken?: string;
 }
 
 export interface SidecarStdinConfig {
@@ -51,6 +61,7 @@ export interface SidecarCliOptions {
   cloudflaredBinaryPath?: string;
   stdinConfig: boolean;
   watchStdin: boolean;
+  resolveCloudflareTurn: boolean;
 }
 
 export type SidecarEvent =
@@ -138,6 +149,7 @@ export interface StartSidecarOptions {
   stderr?: NodeJS.WritableStream;
   createTorController?: (options: TorControllerOptions) => TorControllerLike;
   createTunnelAdapter?: () => TunnelAdapter;
+  fetchFn?: typeof fetch;
   onStopComplete?: () => void;
 }
 
@@ -160,6 +172,10 @@ const DISALLOWED_SECRET_FLAGS = new Set([
   '--turn-credential',
   '--turn-username',
   '--turn-urls',
+  '--cloudflare-turn-key-id',
+  '--cloudflare-api-token',
+  '--turn-key-id',
+  '--api-token',
 ]);
 
 function splitFlagValue(arg: string): { flag: string; inlineValue?: string } {
@@ -208,6 +224,7 @@ export function parseSidecarArgs(
     tunnel: false,
     stdinConfig: false,
     watchStdin: false,
+    resolveCloudflareTurn: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -274,6 +291,9 @@ export function parseSidecarArgs(
       opts.stdinConfig = true;
     } else if (flag === '--watch-stdin') {
       opts.watchStdin = true;
+    } else if (flag === '--resolve-cloudflare-turn') {
+      opts.resolveCloudflareTurn = true;
+      opts.stdinConfig = true;
     } else {
       throw new Error(`Unknown sidecar argument: ${rawArg}`);
     }
@@ -281,6 +301,18 @@ export function parseSidecarArgs(
 
   if (opts.bridgeMode === 'custom') {
     opts.stdinConfig = true;
+  }
+
+  if (opts.resolveCloudflareTurn && opts.mode === 'tor') {
+    throw new Error('Cloudflare Realtime TURN is not permitted in Tor mode');
+  }
+
+  if (
+    opts.resolveCloudflareTurn &&
+    typeof __PULSO_ENABLE_CLOUDFLARE_TURN__ !== 'undefined' &&
+    !__PULSO_ENABLE_CLOUDFLARE_TURN__
+  ) {
+    throw new Error('Cloudflare Realtime TURN is disabled in this build');
   }
 
   return opts;
@@ -305,6 +337,7 @@ Options:
   --cloudflared-bin <path>       Explicit path to cloudflared binary
   --stdin-config                 Read one initial JSON config line from stdin (RAM-only)
   --watch-stdin                  Exit gracefully when stdin reaches EOF
+  --resolve-cloudflare-turn      Resolve ephemeral Cloudflare TURN credentials from stdin JSON and exit (local mode only)
   -h, --help                     Show this help message`);
 }
 
@@ -350,6 +383,18 @@ function validateTurnConfig(raw: unknown): SidecarTurnConfig {
       throw new Error('Invalid turnConfig.turnCredential in stdin JSON');
     }
     config.turnCredential = obj.turnCredential;
+  }
+  if (obj.cloudflareTurnKeyId !== undefined) {
+    if (typeof obj.cloudflareTurnKeyId !== 'string') {
+      throw new Error('Invalid turnConfig.cloudflareTurnKeyId in stdin JSON');
+    }
+    config.cloudflareTurnKeyId = obj.cloudflareTurnKeyId;
+  }
+  if (obj.cloudflareApiToken !== undefined) {
+    if (typeof obj.cloudflareApiToken !== 'string') {
+      throw new Error('Invalid turnConfig.cloudflareApiToken in stdin JSON');
+    }
+    config.cloudflareApiToken = obj.cloudflareApiToken;
   }
 
   return config;
@@ -496,6 +541,89 @@ function shouldWatchStdinEof(
 
 function emitEvent(stdout: NodeJS.WritableStream, event: SidecarEvent): void {
   stdout.write(`${JSON.stringify(event)}\n`);
+}
+
+export type ResolveCloudflareTurnViaStdinResult = CloudflareTurnResolveResult;
+
+class EmittedSidecarError extends Error {
+  readonly code?: string;
+  readonly alreadyEmitted = true;
+
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+async function resolveCloudflareTurnConfig(
+  turnConfig: SidecarTurnConfig,
+  options: { fetchFn?: typeof fetch; timeoutMs?: number; defaultTtlSeconds: number },
+): Promise<CloudflareTurnResolveResult> {
+  try {
+    if (typeof __PULSO_ENABLE_CLOUDFLARE_TURN__ === 'undefined' || __PULSO_ENABLE_CLOUDFLARE_TURN__) {
+      const cfResult = await requestCloudflareTurnCredentials(
+        {
+          turnKeyId: turnConfig.cloudflareTurnKeyId,
+          apiToken: turnConfig.cloudflareApiToken,
+          ttlSeconds: turnConfig.turnTtlSeconds ?? options.defaultTtlSeconds,
+        },
+        {
+          fetchFn: options.fetchFn,
+          timeoutMs: options.timeoutMs,
+        },
+      );
+      if (!cfResult.ok) {
+        return { ok: false, code: cfResult.code };
+      }
+      const customUrls =
+        turnConfig.turnUrls?.map((entry) => entry.trim()).filter(Boolean) ?? [];
+      return {
+        ok: true,
+        urls: customUrls.length > 0 ? customUrls : cfResult.urls,
+        username: cfResult.username,
+        credential: cfResult.credential,
+      };
+    }
+    return { ok: false, code: 'unavailable' };
+  } finally {
+    turnConfig.cloudflareTurnKeyId = undefined;
+    turnConfig.cloudflareApiToken = undefined;
+  }
+}
+
+/**
+ * Resolves one-shot ephemeral Cloudflare Realtime TURN credentials strictly from RAM stdin JSON
+ * in local mode, writing a single sanitized JSON result line to stdout without logging secrets.
+ */
+export async function resolveCloudflareTurnViaStdin(options: {
+  mode?: SidecarMode;
+  stdin?: NodeJS.ReadableStream;
+  stdout?: NodeJS.WritableStream;
+  fetchFn?: typeof fetch;
+  timeoutMs?: number;
+} = {}): Promise<CloudflareTurnResolveResult> {
+  const mode: SidecarMode = options.mode ?? 'local';
+  if (mode === 'tor') {
+    throw new Error('Cloudflare Realtime TURN is not permitted in Tor mode');
+  }
+
+  const stdin = options.stdin ?? process.stdin;
+  const stdout = options.stdout ?? process.stdout;
+  const stdinData = await readInitialStdinConfig(stdin, { requireNonEmpty: true });
+  const turnConfig = stdinData.turnConfig ? { ...stdinData.turnConfig } : undefined;
+
+  const result: CloudflareTurnResolveResult =
+    !turnConfig ||
+    (turnConfig.cloudflareTurnKeyId === undefined && turnConfig.cloudflareApiToken === undefined)
+      ? { ok: false, code: 'cloudflare_invalid_credentials' }
+      : await resolveCloudflareTurnConfig(turnConfig, {
+          fetchFn: options.fetchFn,
+          timeoutMs: options.timeoutMs,
+          defaultTtlSeconds: DEFAULT_CLOUDFLARE_PROBE_TTL_SECONDS,
+        });
+
+  stdout.write(`${JSON.stringify(result)}\n`);
+  return result;
 }
 
 function errorMessage(err: unknown): string {
@@ -717,7 +845,43 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
   };
   const getRuntimeInfo = (): RuntimeInfo => ({ ...runtimeInfo });
 
-  const ramIceEnv = buildRamIceEnv(turnConfig, env);
+  let effectiveTurnConfig: SidecarTurnConfig | undefined = turnConfig ? { ...turnConfig } : undefined;
+  if (
+    effectiveTurnConfig &&
+    (effectiveTurnConfig.cloudflareTurnKeyId !== undefined ||
+      effectiveTurnConfig.cloudflareApiToken !== undefined)
+  ) {
+    const cfResult = await resolveCloudflareTurnConfig(effectiveTurnConfig, {
+      fetchFn: options.fetchFn,
+      defaultTtlSeconds: DEFAULT_CLOUDFLARE_TURN_TTL_SECONDS,
+    });
+
+    if (!cfResult.ok) {
+      const message =
+        cfResult.code === 'cloudflare_invalid_credentials'
+          ? 'Invalid Cloudflare TURN Key ID or API Token'
+          : cfResult.code === 'unavailable'
+            ? 'Cloudflare Realtime TURN is disabled in this build'
+            : 'Failed to fetch ephemeral TURN credentials from Cloudflare';
+      emitEvent(stdout, {
+        event: 'error',
+        code: cfResult.code,
+        message,
+      });
+      throw new EmittedSidecarError(message, cfResult.code);
+    }
+
+    effectiveTurnConfig = {
+      ...(effectiveTurnConfig.stunUrls !== undefined
+        ? { stunUrls: effectiveTurnConfig.stunUrls }
+        : {}),
+      turnUrls: cfResult.urls,
+      turnUsername: cfResult.username,
+      turnCredential: cfResult.credential,
+    };
+  }
+
+  const ramIceEnv = buildRamIceEnv(effectiveTurnConfig, env);
   const iceServersProvider = (): IceServerConfig[] => buildIceServers(ramIceEnv);
 
   const app = await createServer({
@@ -803,6 +967,9 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
         tunnelAdapter.off('status', onTunnelStatus);
         await tunnelAdapter.stop().catch(() => {});
       }
+      ramIceEnv.TURN_USERNAME = undefined;
+      ramIceEnv.TURN_CREDENTIAL = undefined;
+      ramIceEnv.TURN_SECRET = undefined;
       await app.close().catch(() => {});
       emitEvent(stdout, { event: 'stopped', purgedDataDir: false });
     })();
@@ -852,6 +1019,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
     return;
   }
 
+  if (opts.resolveCloudflareTurn) {
+    await resolveCloudflareTurnViaStdin({ mode: opts.mode });
+    return;
+  }
+
   const handle = await startSidecar({
     mode: opts.mode,
     port: opts.port,
@@ -880,9 +1052,30 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2)): P
   }
 }
 
+export function toCliErrorEvent(err: unknown): SidecarEvent | null {
+  if (err instanceof EmittedSidecarError && err.alreadyEmitted) {
+    return null;
+  }
+  const code =
+    err &&
+    typeof err === 'object' &&
+    'code' in err &&
+    typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
+  return {
+    event: 'error',
+    message: errorMessage(err),
+    ...(code ? { code } : {}),
+  };
+}
+
 if (isDirectExecution()) {
   runCli().catch((err) => {
-    emitEvent(process.stdout, { event: 'error', message: errorMessage(err) });
+    const ev = toCliErrorEvent(err);
+    if (ev) {
+      emitEvent(process.stdout, ev);
+    }
     process.exit(1);
   });
 }

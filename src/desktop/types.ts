@@ -1,3 +1,8 @@
+export type {
+  CloudflareTurnErrorCode,
+  CloudflareTurnResolveResult,
+} from '../../shared/cloudflareTurnValidation';
+
 export type DesktopFlavor = 'tor' | 'local';
 export type TorBridgeMode = 'direct' | 'snowflake' | 'custom';
 export type TorBootstrapPhase =
@@ -83,11 +88,15 @@ export interface DesktopFlavorInfo {
   torVersion?: string;
 }
 
+import type { CloudflareTurnErrorCode } from '../../shared/cloudflareTurnValidation';
+
 export interface DesktopTurnConfig {
   turnUrls?: string[];
   turnUsername?: string;
   turnCredential?: string;
   turnSecret?: string;
+  cloudflareTurnKeyId?: string;
+  cloudflareApiToken?: string;
 }
 
 export type TurnNegotiatedProtocol = 'UDP' | 'TCP' | 'TLS';
@@ -96,8 +105,7 @@ export type TurnProbeErrorCode =
   | 'invalid_url'
   | 'auth_failed'
   | 'timeout_or_blocked'
-  | 'cancelled'
-  | 'unavailable';
+  | CloudflareTurnErrorCode;
 
 export type TurnProbeResult =
   | {

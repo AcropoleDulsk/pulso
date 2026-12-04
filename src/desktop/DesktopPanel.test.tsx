@@ -703,4 +703,221 @@ describe('DesktopPanel', () => {
     view.unmount();
     expect(capturedSignals[2].aborted).toBe(true);
   });
+
+  it('allows toggling Cloudflare Realtime TURN between manual and API mode in RAM, validates inputs, runs combined probe, and never auto-requests', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const mock = createMockBridge('local');
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    await user.click(screen.getByRole('radio', { name: /cloudflare realtime turn/i }));
+
+    // Zero automatic requests on preset selection
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mock.probeTurnConnectivity).not.toHaveBeenCalled();
+
+    // Default inside Cloudflare preset is manual (Usuário TURN + Credencial TURN)
+    const authModeGroup = screen.getByRole('radiogroup', { name: /modo de credencial cloudflare/i });
+    const manualRadio = within(authModeGroup).getByRole('radio', {
+      name: /usuário e credencial prontos/i,
+    });
+    const apiRadio = within(authModeGroup).getByRole('radio', {
+      name: /gerar sob demanda \(turn key id \+ api token\)/i,
+    });
+    expect(manualRadio).toBeChecked();
+    expect(screen.getByLabelText(/usuário turn/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^turn key id \(cloudflare\)$/i)).not.toBeInTheDocument();
+
+    // Switch to API mode -> hides manual fields, shows TURN Key ID + API Token, still zero requests
+    await user.click(apiRadio);
+    expect(apiRadio).toBeChecked();
+    expect(screen.queryByLabelText(/usuário turn/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/credencial turn/i)).not.toBeInTheDocument();
+    const keyIdInput = screen.getByLabelText(/^turn key id \(cloudflare\)$/i);
+    const apiTokenInput = screen.getByLabelText(/^api token \(cloudflare\)$/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mock.probeTurnConnectivity).not.toHaveBeenCalled();
+
+    // Starting Instance without valid Key ID / API Token shows validation error without spawning
+    await user.click(screen.getByRole('button', { name: /iniciar apenas local/i }));
+    expect(mock.startLocalInstance).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/turn key id.*api token/i);
+
+    // Enter Key ID and API Token -> still zero auto-requests
+    await user.type(keyIdInput, 'cf_key_2b9c5ee7');
+    await user.type(apiTokenInput, 'cf-secret-api-token-77');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mock.probeTurnConnectivity).not.toHaveBeenCalled();
+
+    // On-demand probe displays Cloudflare-specific error codes and combined success without leaking secrets
+    mock.probeTurnConnectivity.mockResolvedValueOnce({
+      ok: false,
+      code: 'cloudflare_invalid_credentials',
+    });
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    expect(mock.probeTurnConnectivity).toHaveBeenCalledWith(
+      {
+        turnUrls: [
+          'turn:turn.cloudflare.com:3478?transport=udp',
+          'turn:turn.cloudflare.com:3478?transport=tcp',
+          'turns:turn.cloudflare.com:5349?transport=tcp',
+        ],
+        cloudflareTurnKeyId: 'cf_key_2b9c5ee7',
+        cloudflareApiToken: 'cf-secret-api-token-77',
+      },
+      expect.any(AbortSignal),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/turn key id ou api token/i);
+    });
+    expect(document.body.textContent).not.toContain('cf-secret-api-token-77');
+
+    mock.probeTurnConnectivity.mockResolvedValueOnce({
+      ok: false,
+      code: 'cloudflare_network_error',
+    });
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/erro de rede ao consultar a api/i);
+    });
+
+    mock.probeTurnConnectivity.mockResolvedValueOnce({
+      ok: true,
+      protocol: 'TLS',
+      latencyMs: 29,
+    });
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/conectividade turn confirmada: candidato relay alocado via tls em 29 ms/i),
+      ).toBeInTheDocument();
+    });
+
+    // Start local Instance passes Cloudflare Key ID and API Token only in RAM
+    await user.click(screen.getByRole('button', { name: /iniciar instância com túnel/i }));
+    expect(mock.startLocalInstance).toHaveBeenCalledWith({
+      enableTunnel: true,
+      turnConfig: {
+        turnUrls: [
+          'turn:turn.cloudflare.com:3478?transport=udp',
+          'turn:turn.cloudflare.com:3478?transport=tcp',
+          'turns:turn.cloudflare.com:5349?transport=tcp',
+        ],
+        cloudflareTurnKeyId: 'cf_key_2b9c5ee7',
+        cloudflareApiToken: 'cf-secret-api-token-77',
+      },
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    expect(window.sessionStorage?.length ?? 0).toBe(0);
+  });
+
+  it('localizes Cloudflare API mode fields and errors across all 4 locales and excludes them completely in PULSO Tor', async () => {
+    const user = userEvent.setup();
+    const localMock = createMockBridge('local');
+    const localView = render(<DesktopPanel bridge={localMock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    await user.click(screen.getByRole('radio', { name: /cloudflare realtime turn/i }));
+    await user.click(
+      screen.getByRole('radio', { name: /gerar sob demanda \(turn key id \+ api token\)/i }),
+    );
+    await user.type(screen.getByLabelText(/^turn key id \(cloudflare\)$/i), 'cf_key');
+    await user.type(screen.getByLabelText(/^api token \(cloudflare\)$/i), 'cf_tok');
+
+    const localeSelect = screen.getByLabelText(/idioma/i);
+
+    await user.selectOptions(localeSelect, 'en');
+    localMock.probeTurnConnectivity.mockResolvedValueOnce({
+      ok: false,
+      code: 'cloudflare_invalid_credentials',
+    });
+    await user.click(screen.getByRole('button', { name: /test turn connectivity/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/invalid cloudflare turn key id or api token/i);
+    });
+
+    await user.selectOptions(localeSelect, 'es');
+    localMock.probeTurnConnectivity.mockResolvedValueOnce({
+      ok: false,
+      code: 'cloudflare_network_error',
+    });
+    await user.click(screen.getByRole('button', { name: /probar conectividad turn/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/error de red al consultar la api/i);
+    });
+
+    await user.selectOptions(localeSelect, 'zh-CN');
+    expect(screen.getByLabelText(/^turn key id（cloudflare）$/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/^api token（cloudflare）$/i)).toBeInTheDocument();
+
+    // Sidecar startup error code maps cleanly to localized text
+    localMock.emitSidecarEvent({
+      event: 'error',
+      code: 'cloudflare_invalid_credentials',
+      message: 'Invalid Cloudflare TURN Key ID or API Token',
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getAllByRole('alert')
+          .some((el) => /cloudflare turn key id 或 api token 无效/i.test(el.textContent ?? '')),
+      ).toBe(true);
+    });
+    localView.unmount();
+
+    // PULSO Tor renders zero Cloudflare TURN fields
+    const torMock = createMockBridge('tor');
+    render(<DesktopPanel bridge={torMock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Tor/i)).toBeInTheDocument());
+    expect(screen.queryByLabelText(/turn key id/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/api token/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup', { name: /cloudflare/i })).not.toBeInTheDocument();
+  });
+
+  it('aborts an in-flight probe cleanly when editing Cloudflare Key ID/Token or switching auth mode', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+    const capturedSignals: AbortSignal[] = [];
+    mock.probeTurnConnectivity.mockImplementation(
+      (_cfg: unknown, signal?: AbortSignal) =>
+        new Promise((resolve) => {
+          if (signal) {
+            capturedSignals.push(signal);
+            signal.addEventListener('abort', () => resolve({ ok: false, code: 'cancelled' }), {
+              once: true,
+            });
+          }
+        }),
+    );
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    await user.click(screen.getByRole('radio', { name: /cloudflare realtime turn/i }));
+    await user.click(
+      screen.getByRole('radio', { name: /gerar sob demanda \(turn key id \+ api token\)/i }),
+    );
+    await user.type(screen.getByLabelText(/^turn key id \(cloudflare\)$/i), 'cf_key');
+    await user.type(screen.getByLabelText(/^api token \(cloudflare\)$/i), 'cf_tok');
+
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    expect(capturedSignals).toHaveLength(1);
+    expect(capturedSignals[0].aborted).toBe(false);
+
+    await user.type(screen.getByLabelText(/^turn key id \(cloudflare\)$/i), '2');
+    expect(capturedSignals[0].aborted).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: /testar conectividade turn/i }));
+    expect(capturedSignals).toHaveLength(2);
+    expect(capturedSignals[1].aborted).toBe(false);
+
+    await user.click(screen.getByRole('radio', { name: /usuário e credencial prontos/i }));
+    expect(capturedSignals[1].aborted).toBe(true);
+  });
 });

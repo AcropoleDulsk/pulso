@@ -113,4 +113,55 @@ describe('turnPresets', () => {
       }),
     ).toBeUndefined();
   });
+
+  it('supports switching Cloudflare preset between manual and on-demand API credentials without embedded secrets', () => {
+    const drafts = createInitialTurnPresetDrafts();
+    expect(drafts.cloudflare.cloudflareAuthMode).toBe('manual');
+    expect(drafts.cloudflare.cloudflareTurnKeyId).toBe('');
+    expect(drafts.cloudflare.cloudflareApiToken).toBe('');
+
+    expect(
+      buildTurnConfigFromPreset('cloudflare', {
+        urlsText: CLOUDFLARE_TURN_DEFAULT_URLS.join(', '),
+        username: 'stale-manual-user',
+        credential: 'stale-manual-cred',
+        secret: 'ignored',
+        cloudflareAuthMode: 'api',
+        cloudflareTurnKeyId: '  cf-key-123  ',
+        cloudflareApiToken: '  cf-tok-secret  ',
+      }),
+    ).toEqual({
+      turnUrls: [...CLOUDFLARE_TURN_DEFAULT_URLS],
+      cloudflareTurnKeyId: 'cf-key-123',
+      cloudflareApiToken: 'cf-tok-secret',
+    });
+
+    expect(
+      buildTurnConfigFromPreset('cloudflare', {
+        urlsText: CLOUDFLARE_TURN_DEFAULT_URLS.join(', '),
+        username: 'manual-user',
+        credential: 'manual-cred',
+        secret: 'ignored',
+        cloudflareAuthMode: 'manual',
+        cloudflareTurnKeyId: 'stale-key-id',
+        cloudflareApiToken: 'stale-api-token',
+      }),
+    ).toEqual({
+      turnUrls: [...CLOUDFLARE_TURN_DEFAULT_URLS],
+      turnUsername: 'manual-user',
+      turnCredential: 'manual-cred',
+    });
+
+    expect(
+      buildTurnConfigFromPreset('cloudflare', {
+        urlsText: '   ',
+        username: '',
+        credential: '',
+        secret: '',
+        cloudflareAuthMode: 'api',
+        cloudflareTurnKeyId: '   ',
+        cloudflareApiToken: '  ',
+      }),
+    ).toBeUndefined();
+  });
 });

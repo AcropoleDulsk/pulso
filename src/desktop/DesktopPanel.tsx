@@ -15,6 +15,7 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { validateCloudflareTurnInput } from '../../shared/cloudflareTurnValidation';
 import { PulsoLogo } from '../components/PulsoLogo';
 import type { Locale, Theme } from '../domain/types';
 import { I18nProvider, LOCALE_OPTIONS, useI18n } from '../i18n';
@@ -37,6 +38,7 @@ import {
   createInitialTurnPresetDrafts,
   getTurnPresetDefinition,
   parseTurnUrls,
+  type CloudflareTurnAuthMode,
   type TurnPresetDraft,
   type TurnPresetDraftMap,
   type TurnPresetId,
@@ -69,6 +71,7 @@ interface PanelState {
   torPhase: TorBootstrapPhase;
   torProgress: number;
   errorMessage?: string;
+  errorCode?: string;
   stoppedFeedback?: 'purged' | 'stopped';
 }
 
@@ -169,6 +172,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               tunnelEnabled: Boolean(event.tunnelEnabled),
               stoppedFeedback: undefined,
               errorMessage: undefined,
+              errorCode: undefined,
             };
           case 'tor_progress':
             return {
@@ -229,6 +233,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               ...prev,
               phase: 'error',
               errorMessage: event.message,
+              errorCode: event.code,
             };
           default:
             return prev;
@@ -321,9 +326,24 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
     }
   };
 
+  const isCloudflareApiMode =
+    !isTorFlavor &&
+    turnPreset === 'cloudflare' &&
+    activeTurnDraft.cloudflareAuthMode === 'api';
+
   const handleStartLocal = async (enableTunnel: boolean) => {
     cancelTurnProbe(true);
     setValidationError(null);
+    if (isCloudflareApiMode) {
+      const cfValidation = validateCloudflareTurnInput(
+        activeTurnDraft.cloudflareTurnKeyId,
+        activeTurnDraft.cloudflareApiToken,
+      );
+      if (!cfValidation.valid) {
+        setValidationError(dt.local.cloudflareCredentialsRequiredError);
+        return;
+      }
+    }
     const turnConfig = buildTurnConfigFromPreset(turnPreset, activeTurnDraft);
 
     setState({
@@ -367,7 +387,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
       return;
     }
     const config = buildTurnConfigFromPreset(turnPreset, activeTurnDraft);
-    if (!config?.turnUrls?.length) {
+    if (!config || (!config.turnUrls?.length && !isCloudflareApiMode)) {
       return;
     }
 
@@ -399,17 +419,35 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   };
 
   const activeTurnUrls = parseTurnUrls(activeTurnDraft.urlsText);
+  const hasCloudflareApiDraft =
+    isCloudflareApiMode &&
+    (Boolean(activeTurnDraft.cloudflareTurnKeyId?.trim()) ||
+      Boolean(activeTurnDraft.cloudflareApiToken?.trim()));
   const showTurnTestButton =
-    !isTorFlavor && activeTurnPreset.credentialMode !== 'none' && hasTurnUrlScheme(activeTurnUrls);
+    !isTorFlavor &&
+    activeTurnPreset.credentialMode !== 'none' &&
+    (hasTurnUrlScheme(activeTurnUrls) || hasCloudflareApiDraft);
   const canTestTurn =
     canStart &&
     !testingTurn &&
-    hasValidTurnUrl(activeTurnUrls) &&
-    Boolean(bridge.probeTurnConnectivity);
+    Boolean(bridge.probeTurnConnectivity) &&
+    (activeTurnUrls.length > 0 ? hasValidTurnUrl(activeTurnUrls) : isCloudflareApiMode);
+
+  const mapCloudflareErrorCode = (code: string | undefined): string | null => {
+    switch (code) {
+      case 'cloudflare_invalid_credentials':
+        return dt.local.turnProbeCloudflareInvalidCredentials;
+      case 'cloudflare_network_error':
+        return dt.local.turnProbeCloudflareNetworkError;
+      default:
+        return null;
+    }
+  };
 
   const turnProbeErrorText =
     turnProbeResult && !turnProbeResult.ok
-      ? (() => {
+      ? (mapCloudflareErrorCode(turnProbeResult.code) ??
+        (() => {
           switch (turnProbeResult.code) {
             case 'invalid_url':
               return dt.local.turnProbeInvalidUrl;
@@ -420,10 +458,15 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
             case 'timeout_or_blocked':
               return dt.local.turnProbeTimeoutOrBlocked;
             case 'cancelled':
+            case 'cloudflare_invalid_credentials':
+            case 'cloudflare_network_error':
               return null;
           }
-        })()
+        })())
       : null;
+
+  const resolvedErrorMessage =
+    mapCloudflareErrorCode(state.errorCode) ?? state.errorMessage;
 
   const handleCheckUpdates = async () => {
     if (isTorFlavor || !bridge.checkUpdatesManual || checkingUpdates) return;
@@ -563,12 +606,12 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
           )}
 
           {/* Error alert */}
-          {(validationError || state.errorMessage) && (
+          {(validationError || resolvedErrorMessage) && (
             <div
               role="alert"
               className="mt-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
             >
-              {validationError ?? state.errorMessage}
+              {validationError ?? resolvedErrorMessage}
             </div>
           )}
 
@@ -605,11 +648,10 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                   ).map((option) => (
                     <label
                       key={option.id}
-                      className={`flex items-start gap-2.5 rounded-2xl border p-3 text-left transition-colors ${
-                        bridgeMode === option.id
+                      className={`flex items-start gap-2.5 rounded-2xl border p-3 text-left transition-colors ${bridgeMode === option.id
                           ? 'border-accent bg-accent-soft'
                           : 'border-line bg-surface-2/40 hover:border-line-strong'
-                      } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                        } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
                       <input
                         type="radio"
@@ -660,21 +702,21 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 state.phase === 'starting' ||
                 state.phase === 'stalled' ||
                 state.phase === 'ready') && (
-                <div className="rounded-2xl border border-line bg-surface-2/60 p-3">
-                  <div className="flex items-center justify-between text-xs font-medium text-ink">
-                    <span>{dt.tor.phases[state.torPhase]}</span>
-                    <span className="font-mono-tabular text-ink-2">
-                      {dt.tor.progressPercent(state.torProgress)}
-                    </span>
+                  <div className="rounded-2xl border border-line bg-surface-2/60 p-3">
+                    <div className="flex items-center justify-between text-xs font-medium text-ink">
+                      <span>{dt.tor.phases[state.torPhase]}</span>
+                      <span className="font-mono-tabular text-ink-2">
+                        {dt.tor.progressPercent(state.torProgress)}
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-line">
+                      <div
+                        className="h-full rounded-full bg-accent transition-[width] duration-200"
+                        style={{ width: `${Math.max(4, Math.min(100, state.torProgress))}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-line">
-                    <div
-                      className="h-full rounded-full bg-accent transition-[width] duration-200"
-                      style={{ width: `${Math.max(4, Math.min(100, state.torProgress))}%` }}
-                    />
-                  </div>
-                </div>
-              )}
+                )}
 
               {/* Tor Stall Alert */}
               {state.phase === 'stalled' && (
@@ -790,11 +832,10 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                           return (
                             <label
                               key={preset.id}
-                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
-                                isSelected
+                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${isSelected
                                   ? 'border-accent bg-accent-soft'
                                   : 'border-line bg-surface/60 hover:border-line-strong'
-                              } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                                } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                             >
                               <input
                                 type="radio"
@@ -836,43 +877,159 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                         </div>
 
                         {activeTurnPreset.credentialMode === 'static' && (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                            <div>
-                              <label
-                                htmlFor="turn-username-input"
-                                className="block font-medium text-ink"
-                              >
-                                {dt.local.turnUsernameLabel}
-                              </label>
-                              <input
-                                id="turn-username-input"
-                                type="text"
-                                value={activeTurnDraft.username}
-                                onChange={(e) =>
-                                  updateActiveTurnDraft({ username: e.target.value })
-                                }
-                                disabled={!canStart}
-                                className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                              />
-                            </div>
-                            <div>
-                              <label
-                                htmlFor="turn-credential-input"
-                                className="block font-medium text-ink"
-                              >
-                                {dt.local.turnCredentialLabel}
-                              </label>
-                              <input
-                                id="turn-credential-input"
-                                type="password"
-                                value={activeTurnDraft.credential}
-                                onChange={(e) =>
-                                  updateActiveTurnDraft({ credential: e.target.value })
-                                }
-                                disabled={!canStart}
-                                className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                              />
-                            </div>
+                          <div className="flex flex-col gap-2.5">
+                            {!isTorFlavor && turnPreset === 'cloudflare' && (
+                              <fieldset disabled={!canStart}>
+                                <legend className="text-xs font-medium text-ink mb-1.5">
+                                  {dt.local.cloudflareAuthModeLabel}
+                                </legend>
+                                <div
+                                  role="radiogroup"
+                                  aria-label={dt.local.cloudflareAuthModeLabel}
+                                  className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+                                >
+                                  {(
+                                    [
+                                      {
+                                        id: 'manual' as CloudflareTurnAuthMode,
+                                        label: dt.local.cloudflareAuthManualLabel,
+                                      },
+                                      {
+                                        id: 'api' as CloudflareTurnAuthMode,
+                                        label: dt.local.cloudflareAuthApiLabel,
+                                      },
+                                    ] as const
+                                  ).map((modeOption) => {
+                                    const activeMode =
+                                      (activeTurnDraft.cloudflareAuthMode ?? 'manual') ===
+                                      modeOption.id;
+                                    return (
+                                      <label
+                                        key={modeOption.id}
+                                        className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-xs transition-colors ${
+                                          activeMode
+                                            ? 'border-accent bg-accent-soft font-semibold text-ink'
+                                            : 'border-line bg-surface/60 text-ink-2 hover:border-line-strong'
+                                        } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                                      >
+                                        <input
+                                          type="radio"
+                                          name="cloudflare-auth-mode"
+                                          value={modeOption.id}
+                                          checked={activeMode}
+                                          onChange={() => {
+                                            setValidationError(null);
+                                            updateActiveTurnDraft({
+                                              cloudflareAuthMode: modeOption.id,
+                                            });
+                                          }}
+                                          disabled={!canStart}
+                                          className="accent-accent"
+                                        />
+                                        <span>{modeOption.label}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </fieldset>
+                            )}
+
+                            {isCloudflareApiMode ? (
+                              <div className="flex flex-col gap-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div>
+                                    <label
+                                      htmlFor="cloudflare-turn-key-id-input"
+                                      className="block font-medium text-ink"
+                                    >
+                                      {dt.local.cloudflareTurnKeyIdLabel}
+                                    </label>
+                                    <input
+                                      id="cloudflare-turn-key-id-input"
+                                      type="text"
+                                      autoComplete="off"
+                                      spellCheck={false}
+                                      value={activeTurnDraft.cloudflareTurnKeyId ?? ''}
+                                      onChange={(e) => {
+                                        setValidationError(null);
+                                        updateActiveTurnDraft({
+                                          cloudflareTurnKeyId: e.target.value,
+                                        });
+                                      }}
+                                      placeholder={dt.local.cloudflareTurnKeyIdPlaceholder}
+                                      disabled={!canStart}
+                                      className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label
+                                      htmlFor="cloudflare-api-token-input"
+                                      className="block font-medium text-ink"
+                                    >
+                                      {dt.local.cloudflareApiTokenLabel}
+                                    </label>
+                                    <input
+                                      id="cloudflare-api-token-input"
+                                      type="password"
+                                      autoComplete="off"
+                                      spellCheck={false}
+                                      value={activeTurnDraft.cloudflareApiToken ?? ''}
+                                      onChange={(e) => {
+                                        setValidationError(null);
+                                        updateActiveTurnDraft({
+                                          cloudflareApiToken: e.target.value,
+                                        });
+                                      }}
+                                      placeholder={dt.local.cloudflareApiTokenPlaceholder}
+                                      disabled={!canStart}
+                                      className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                                    />
+                                  </div>
+                                </div>
+                                <p className="text-[11px] text-ink-2 leading-relaxed">
+                                  {dt.local.cloudflareApiHint}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label
+                                    htmlFor="turn-username-input"
+                                    className="block font-medium text-ink"
+                                  >
+                                    {dt.local.turnUsernameLabel}
+                                  </label>
+                                  <input
+                                    id="turn-username-input"
+                                    type="text"
+                                    value={activeTurnDraft.username}
+                                    onChange={(e) =>
+                                      updateActiveTurnDraft({ username: e.target.value })
+                                    }
+                                    disabled={!canStart}
+                                    className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                  />
+                                </div>
+                                <div>
+                                  <label
+                                    htmlFor="turn-credential-input"
+                                    className="block font-medium text-ink"
+                                  >
+                                    {dt.local.turnCredentialLabel}
+                                  </label>
+                                  <input
+                                    id="turn-credential-input"
+                                    type="password"
+                                    value={activeTurnDraft.credential}
+                                    onChange={(e) =>
+                                      updateActiveTurnDraft({ credential: e.target.value })
+                                    }
+                                    disabled={!canStart}
+                                    className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                  />
+                                </div>
+                              </div>
+                            )}
                           </div>
                         )}
 

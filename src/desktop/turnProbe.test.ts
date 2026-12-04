@@ -415,4 +415,148 @@ describe('probeTurnConnectivity', () => {
       globalThis.RTCPeerConnection = prev;
     }
   });
+
+  it('performs two-step Cloudflare probe: validates RAM inputs, fetches ephemeral credentials, then allocates relay candidate', async () => {
+    // Invalid Key ID or Token fails in RAM before resolver or RTCPeerConnection
+    const resolverSpy = vi.fn();
+    const pcSpy = vi.fn();
+
+    expect(
+      await probeTurnConnectivity(
+        {
+          turnUrls: ['turns:turn.cloudflare.com:5349?transport=tcp'],
+          cloudflareTurnKeyId: '../bad',
+          cloudflareApiToken: 'tok',
+        },
+        {
+          resolveCloudflareCredentials: resolverSpy,
+          createPeerConnection: pcSpy,
+        },
+      ),
+    ).toEqual({ ok: false, code: 'cloudflare_invalid_credentials' });
+    expect(resolverSpy).not.toHaveBeenCalled();
+    expect(pcSpy).not.toHaveBeenCalled();
+
+    // Invalid custom URL fails before calling Cloudflare resolver
+    expect(
+      await probeTurnConnectivity(
+        {
+          turnUrls: ['https://not-turn.example'],
+          cloudflareTurnKeyId: 'valid_key',
+          cloudflareApiToken: 'valid_tok',
+        },
+        {
+          resolveCloudflareCredentials: resolverSpy,
+          createPeerConnection: pcSpy,
+        },
+      ),
+    ).toEqual({ ok: false, code: 'invalid_url' });
+    expect(resolverSpy).not.toHaveBeenCalled();
+
+    // Cloudflare API error stops before creating RTCPeerConnection
+    const failResolver = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, code: 'cloudflare_invalid_credentials' })
+      .mockResolvedValueOnce({ ok: false, code: 'cloudflare_network_error' });
+
+    expect(
+      await probeTurnConnectivity(
+        {
+          cloudflareTurnKeyId: 'valid_key',
+          cloudflareApiToken: 'wrong_tok',
+        },
+        {
+          resolveCloudflareCredentials: failResolver,
+          createPeerConnection: pcSpy,
+        },
+      ),
+    ).toEqual({ ok: false, code: 'cloudflare_invalid_credentials' });
+
+    expect(
+      await probeTurnConnectivity(
+        {
+          cloudflareTurnKeyId: 'valid_key',
+          cloudflareApiToken: 'valid_tok',
+        },
+        {
+          resolveCloudflareCredentials: failResolver,
+          createPeerConnection: pcSpy,
+        },
+      ),
+    ).toEqual({ ok: false, code: 'cloudflare_network_error' });
+    expect(pcSpy).not.toHaveBeenCalled();
+
+    // Successful Step 1 (API) -> Step 2 (WebRTC relay allocation using API-returned URLs)
+    let capturedPc: FakePeerConnection | undefined;
+    let now = 200;
+    const okResolver = vi.fn().mockResolvedValue({
+      ok: true,
+      urls: ['turns:turn.cloudflare.com:5349?transport=tcp'],
+      username: 'cf-ephem-user',
+      credential: 'cf-ephem-cred',
+    });
+
+    const successResult = await probeTurnConnectivity(
+      {
+        cloudflareTurnKeyId: 'valid_key',
+        cloudflareApiToken: 'valid_tok',
+      },
+      {
+        nowMs: () => now,
+        resolveCloudflareCredentials: okResolver,
+        createPeerConnection: (cfg) => {
+          capturedPc = new FakePeerConnection(cfg, (pc) => {
+            queueMicrotask(() => {
+              now = 238;
+              pc.emitCandidate({
+                type: 'relay',
+                relayProtocol: 'tls',
+                url: 'turns:turn.cloudflare.com:5349?transport=tcp',
+              });
+            });
+          });
+          return capturedPc;
+        },
+      },
+    );
+
+    expect(okResolver).toHaveBeenCalledTimes(1);
+    expect(capturedPc?.createdConfigs[0]).toEqual({
+      iceServers: [
+        {
+          urls: ['turns:turn.cloudflare.com:5349?transport=tcp'],
+          username: 'cf-ephem-user',
+          credential: 'cf-ephem-cred',
+        },
+      ],
+      iceTransportPolicy: 'relay',
+    });
+    expect(successResult).toEqual({ ok: true, protocol: 'TLS', latencyMs: 38 });
+    expect(capturedPc?.closed).toBe(true);
+
+    // Abort during Step 1 cancels cleanly without starting Step 2
+    const controller = new AbortController();
+    const slowResolver = vi.fn(
+      (_cfg: unknown, signal?: AbortSignal) =>
+        new Promise<{ ok: false; code: 'cancelled' }>((resolve) => {
+          signal?.addEventListener('abort', () => resolve({ ok: false, code: 'cancelled' }), {
+            once: true,
+          });
+        }),
+    );
+    const abortPromise = probeTurnConnectivity(
+      {
+        cloudflareTurnKeyId: 'valid_key',
+        cloudflareApiToken: 'valid_tok',
+      },
+      {
+        signal: controller.signal,
+        resolveCloudflareCredentials: slowResolver,
+        createPeerConnection: pcSpy,
+      },
+    );
+    controller.abort();
+    await expect(abortPromise).resolves.toEqual({ ok: false, code: 'cancelled' });
+    expect(pcSpy).not.toHaveBeenCalled();
+  });
 });

@@ -126,7 +126,11 @@ export function buildSeaConfig({
 export function buildEsbuildOptions({
   entryPoint = SIDECAR_ENTRYPOINT,
   outfile,
+  flavor = 'local',
 }) {
+  if (flavor !== 'tor' && flavor !== 'local') {
+    throw new Error(`Invalid flavor '${flavor}' (expected 'tor' or 'local')`);
+  }
   return {
     entryPoints: [entryPoint],
     outfile,
@@ -137,6 +141,9 @@ export function buildEsbuildOptions({
     packages: 'bundle',
     sourcemap: false,
     logLevel: 'warning',
+    define: {
+      __PULSO_ENABLE_CLOUDFLARE_TURN__: flavor === 'tor' ? 'false' : 'true',
+    },
   };
 }
 
@@ -145,6 +152,7 @@ export function parseArgs(argv) {
     help: false,
     dryRun: false,
     bundleOnly: false,
+    flavor: 'local',
     target: null,
     outDir: path.resolve(process.cwd(), 'src-tauri', 'binaries'),
     bundleOut: path.resolve(process.cwd(), 'dist', 'sidecar', 'pulso-sidecar.cjs'),
@@ -159,6 +167,12 @@ export function parseArgs(argv) {
       opts.dryRun = true;
     } else if (arg === '--bundle-only') {
       opts.bundleOnly = true;
+    } else if (arg === '--flavor' && argv[i + 1]) {
+      const value = argv[++i];
+      if (value !== 'tor' && value !== 'local') {
+        throw new Error(`Invalid flavor '${value}' (expected 'tor' or 'local')`);
+      }
+      opts.flavor = value;
     } else if (arg === '--target' && argv[i + 1]) {
       opts.target = argv[++i];
     } else if (arg === '--out-dir' && argv[i + 1]) {
@@ -182,6 +196,7 @@ Usage:
   node scripts/build-sidecar.mjs [options]
 
 Options:
+  --flavor <local|tor>       Desktop flavor for compile-time feature gating (default: local)
   --target <triple|alias>    Target triple or alias (macos-arm64, macos-x64, windows-x64, linux-x64, linux-arm64)
   --out-dir <dir>            Destination directory for Tauri externalBin (default: src-tauri/binaries)
   --bundle-out <file>        CJS bundle output path (default: dist/sidecar/pulso-sidecar.cjs)
@@ -259,6 +274,7 @@ export async function buildSidecarExecutable({
   targetTriple,
   outDir,
   bundleOut,
+  flavor = 'local',
   nodeBinaryPath = process.execPath,
   nodeVersion = process.versions.node,
   bundleOnly = false,
@@ -272,6 +288,7 @@ export async function buildSidecarExecutable({
   const esbuildOptions = buildEsbuildOptions({
     entryPoint: SIDECAR_ENTRYPOINT,
     outfile: bundleOut,
+    flavor,
   });
 
   if (dryRun) {
@@ -363,6 +380,7 @@ export async function main(argv = process.argv.slice(2)) {
     targetTriple,
     outDir: opts.outDir,
     bundleOut: opts.bundleOut,
+    flavor: opts.flavor,
     nodeBinaryPath: opts.nodeBin,
     bundleOnly: opts.bundleOnly,
     dryRun: opts.dryRun,

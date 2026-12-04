@@ -1,4 +1,10 @@
-import type { DesktopTurnConfig, TurnNegotiatedProtocol, TurnProbeResult } from './types';
+import { validateCloudflareTurnInput } from '../../shared/cloudflareTurnValidation';
+import type {
+  CloudflareTurnResolveResult,
+  DesktopTurnConfig,
+  TurnNegotiatedProtocol,
+  TurnProbeResult,
+} from './types';
 
 export const DEFAULT_TURN_PROBE_TIMEOUT_MS = 9_000;
 export const DEFAULT_EPHEMERAL_TURN_TTL_SECONDS = 300;
@@ -235,6 +241,10 @@ export interface TurnProbeOptions {
   timeoutMs?: number;
   nowMs?: () => number;
   createPeerConnection?: (configuration: RTCConfiguration) => TurnProbePeerConnectionLike;
+  resolveCloudflareCredentials?: (
+    config: DesktopTurnConfig,
+    signal?: AbortSignal,
+  ) => Promise<CloudflareTurnResolveResult>;
 }
 
 function isRelayCandidate(candidate: TurnProbeCandidateLike): boolean {
@@ -314,33 +324,98 @@ export async function probeTurnConnectivity(
     return { ok: false, code: 'cancelled' };
   }
 
-  const validated = validateTurnUrls(config.turnUrls ?? []);
-  if (!validated.valid) {
-    return { ok: false, code: 'invalid_url' };
-  }
+  const isCloudflareApi =
+    config.cloudflareTurnKeyId !== undefined || config.cloudflareApiToken !== undefined;
 
+  let targetUrls: string[];
   let username: string;
   let credential: string;
-  const turnSecret = config.turnSecret?.trim();
-  if (turnSecret) {
-    try {
-      const ephemeral = await generateEphemeralTurnCredentials(turnSecret);
-      username = ephemeral.username;
-      credential = ephemeral.credential;
-    } catch {
+
+  if (isCloudflareApi) {
+    const rawUserUrls = config.turnUrls ?? [];
+    if (rawUserUrls.length > 0) {
+      const validatedUserUrls = validateTurnUrls(rawUserUrls);
+      if (!validatedUserUrls.valid) {
+        return { ok: false, code: 'invalid_url' };
+      }
+      targetUrls = validatedUserUrls.urls;
+    } else {
+      targetUrls = [];
+    }
+
+    const cfValidation = validateCloudflareTurnInput(
+      config.cloudflareTurnKeyId,
+      config.cloudflareApiToken,
+    );
+    if (!cfValidation.valid) {
+      return { ok: false, code: 'cloudflare_invalid_credentials' };
+    }
+
+    if (!options.resolveCloudflareCredentials) {
       return { ok: false, code: 'unavailable' };
     }
+
+    let cfResult: CloudflareTurnResolveResult;
+    try {
+      cfResult = await options.resolveCloudflareCredentials(
+        {
+          ...(targetUrls.length > 0 ? { turnUrls: targetUrls } : {}),
+          cloudflareTurnKeyId: cfValidation.turnKeyId,
+          cloudflareApiToken: cfValidation.apiToken,
+        },
+        options.signal,
+      );
+    } catch {
+      return options.signal?.aborted
+        ? { ok: false, code: 'cancelled' }
+        : { ok: false, code: 'cloudflare_network_error' };
+    }
+
     if (options.signal?.aborted) {
       return { ok: false, code: 'cancelled' };
     }
-  } else {
-    const staticUser = config.turnUsername?.trim();
-    const staticCred = config.turnCredential?.trim();
-    if (!staticUser || !staticCred) {
-      return { ok: false, code: 'auth_failed' };
+    if (!cfResult.ok) {
+      return { ok: false, code: cfResult.code };
     }
-    username = staticUser;
-    credential = staticCred;
+
+    if (targetUrls.length === 0) {
+      const validatedResolved = validateTurnUrls(cfResult.urls);
+      if (!validatedResolved.valid) {
+        return { ok: false, code: 'cloudflare_network_error' };
+      }
+      targetUrls = validatedResolved.urls;
+    }
+
+    username = cfResult.username;
+    credential = cfResult.credential;
+  } else {
+    const validated = validateTurnUrls(config.turnUrls ?? []);
+    if (!validated.valid) {
+      return { ok: false, code: 'invalid_url' };
+    }
+    targetUrls = validated.urls;
+
+    const turnSecret = config.turnSecret?.trim();
+    if (turnSecret) {
+      try {
+        const ephemeral = await generateEphemeralTurnCredentials(turnSecret);
+        username = ephemeral.username;
+        credential = ephemeral.credential;
+      } catch {
+        return { ok: false, code: 'unavailable' };
+      }
+      if (options.signal?.aborted) {
+        return { ok: false, code: 'cancelled' };
+      }
+    } else {
+      const staticUser = config.turnUsername?.trim();
+      const staticCred = config.turnCredential?.trim();
+      if (!staticUser || !staticCred) {
+        return { ok: false, code: 'auth_failed' };
+      }
+      username = staticUser;
+      credential = staticCred;
+    }
   }
 
   const createPc =
@@ -361,7 +436,7 @@ export async function probeTurnConnectivity(
   let pc: TurnProbePeerConnectionLike;
   try {
     pc = createPc({
-      iceServers: [{ urls: validated.urls, username, credential }],
+      iceServers: [{ urls: targetUrls, username, credential }],
       iceTransportPolicy: 'relay',
     });
   } catch (err) {
@@ -442,7 +517,7 @@ export async function probeTurnConnectivity(
       }
       if (isRelayCandidate(candidate)) {
         const latencyMs = Math.max(0, Math.round(nowMs() - startedAt));
-        const protocol = resolveNegotiatedProtocol(candidate, validated.urls);
+        const protocol = resolveNegotiatedProtocol(candidate, targetUrls);
         finish({ ok: true, protocol, latencyMs });
       }
     };

@@ -30,6 +30,9 @@ pub struct TurnConfigInput {
     pub turn_username: Option<String>,
     pub turn_credential: Option<String>,
     pub turn_secret: Option<String>,
+    pub cloudflare_turn_key_id: Option<String>,
+    pub cloudflare_api_token: Option<String>,
+    pub turn_ttl_seconds: Option<u32>,
 }
 
 impl TurnConfigInput {
@@ -38,6 +41,14 @@ impl TurnConfigInput {
             && self.turn_username.as_deref().map_or(true, |v| v.trim().is_empty())
             && self.turn_credential.as_deref().map_or(true, |v| v.trim().is_empty())
             && self.turn_secret.as_deref().map_or(true, |v| v.trim().is_empty())
+            && self
+                .cloudflare_turn_key_id
+                .as_deref()
+                .map_or(true, |v| v.trim().is_empty())
+            && self
+                .cloudflare_api_token
+                .as_deref()
+                .map_or(true, |v| v.trim().is_empty())
     }
 }
 
@@ -116,6 +127,33 @@ pub fn build_tor_spawn_plan(
     SidecarSpawnPlan { args, stdin_json }
 }
 
+#[cfg(not(feature = "flavor-tor"))]
+fn push_cloudflare_turn_fields(
+    fields: &mut Vec<String>,
+    cfg: &TurnConfigInput,
+    default_ttl: Option<u32>,
+) {
+    if let Some(key_id) = cfg
+        .cloudflare_turn_key_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(format!("\"cloudflareTurnKeyId\":{}", json_escape(key_id)));
+    }
+    if let Some(api_token) = cfg
+        .cloudflare_api_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        fields.push(format!("\"cloudflareApiToken\":{}", json_escape(api_token)));
+    }
+    if let Some(ttl) = cfg.turn_ttl_seconds.or(default_ttl) {
+        fields.push(format!("\"turnTtlSeconds\":{}", ttl));
+    }
+}
+
 pub fn build_local_spawn_plan(
     enable_tunnel: bool,
     turn_config: Option<&TurnConfigInput>,
@@ -161,12 +199,41 @@ pub fn build_local_spawn_plan(
             if let Some(secret) = cfg.turn_secret.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 fields.push(format!("\"turnSecret\":{}", json_escape(secret)));
             }
-            Some(format!("{{\"turnConfig\":{{{}}}}}", fields.join(",")))
+            #[cfg(not(feature = "flavor-tor"))]
+            push_cloudflare_turn_fields(&mut fields, cfg, None);
+            if fields.is_empty() {
+                args.pop();
+                None
+            } else {
+                Some(format!("{{\"turnConfig\":{{{}}}}}", fields.join(",")))
+            }
         }
         _ => None,
     };
 
     SidecarSpawnPlan { args, stdin_json }
+}
+
+#[cfg(not(feature = "flavor-tor"))]
+pub fn build_cloudflare_turn_resolve_plan(turn_config: &TurnConfigInput) -> SidecarSpawnPlan {
+    let args = vec![
+        "--mode".to_string(),
+        "local".to_string(),
+        "--resolve-cloudflare-turn".to_string(),
+        "--stdin-config".to_string(),
+    ];
+
+    let mut fields = Vec::new();
+    if !turn_config.turn_urls.is_empty() {
+        let urls_json: Vec<String> = turn_config.turn_urls.iter().map(|u| json_escape(u)).collect();
+        fields.push(format!("\"turnUrls\":[{}]", urls_json.join(",")));
+    }
+    push_cloudflare_turn_fields(&mut fields, turn_config, Some(300));
+
+    SidecarSpawnPlan {
+        args,
+        stdin_json: Some(format!("{{\"turnConfig\":{{{}}}}}", fields.join(","))),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -310,6 +377,7 @@ mod tests {
             turn_username: Some("alice".to_string()),
             turn_credential: Some("s3cr3t-pass".to_string()),
             turn_secret: None,
+            ..Default::default()
         };
         let plan = build_local_spawn_plan(
             true,
@@ -327,6 +395,57 @@ mod tests {
         assert!(stdin_json.contains("\"turnConfig\":{"));
         assert!(stdin_json.contains("\"turnUrls\":[\"turn:turn.example.org:3478\"]"));
         assert!(stdin_json.contains("\"turnCredential\":\"s3cr3t-pass\""));
+    }
+
+    #[cfg(not(feature = "flavor-tor"))]
+    #[test]
+    fn local_cloudflare_turn_api_credentials_pass_exclusively_via_stdin_json_and_never_argv() {
+        let turn = TurnConfigInput {
+            turn_urls: vec!["turns:turn.cloudflare.com:5349?transport=tcp".to_string()],
+            turn_username: None,
+            turn_credential: None,
+            turn_secret: None,
+            cloudflare_turn_key_id: Some("cf-key-id-123".to_string()),
+            cloudflare_api_token: Some("cf-api-secret-456".to_string()),
+            turn_ttl_seconds: Some(300),
+        };
+        let local_plan = build_local_spawn_plan(false, Some(&turn), None, None);
+        assert!(local_plan.args.contains(&"--stdin-config".to_string()));
+        assert!(!local_plan.args.iter().any(|arg| arg.contains("cf-key-id-123")));
+        assert!(!local_plan.args.iter().any(|arg| arg.contains("cf-api-secret-456")));
+        let local_stdin = local_plan.stdin_json.expect("local stdin JSON must be generated");
+        assert!(!local_stdin.contains('\n'));
+        assert!(local_stdin.contains("\"cloudflareTurnKeyId\":\"cf-key-id-123\""));
+        assert!(local_stdin.contains("\"cloudflareApiToken\":\"cf-api-secret-456\""));
+
+        let resolve_plan = build_cloudflare_turn_resolve_plan(&turn);
+        assert!(resolve_plan.args.contains(&"--resolve-cloudflare-turn".to_string()));
+        assert!(resolve_plan.args.contains(&"--stdin-config".to_string()));
+        assert!(!resolve_plan.args.iter().any(|arg| arg.contains("cf-key-id-123")));
+        assert!(!resolve_plan.args.iter().any(|arg| arg.contains("cf-api-secret-456")));
+        let resolve_stdin = resolve_plan.stdin_json.expect("resolve stdin JSON must be generated");
+        assert!(!resolve_stdin.contains('\n'));
+        assert!(resolve_stdin.contains("\"cloudflareTurnKeyId\":\"cf-key-id-123\""));
+        assert!(resolve_stdin.contains("\"cloudflareApiToken\":\"cf-api-secret-456\""));
+        assert!(resolve_stdin.contains("\"turnTtlSeconds\":300"));
+    }
+
+    #[cfg(feature = "flavor-tor")]
+    #[test]
+    fn tor_flavor_compile_time_strips_cloudflare_turn_fields_from_spawn_plan() {
+        let turn = TurnConfigInput {
+            turn_urls: vec!["turn:turn.cloudflare.com:3478?transport=udp".to_string()],
+            turn_username: None,
+            turn_credential: None,
+            turn_secret: None,
+            cloudflare_turn_key_id: Some("cf-key-id-123".to_string()),
+            cloudflare_api_token: Some("cf-api-secret-456".to_string()),
+            turn_ttl_seconds: Some(300),
+        };
+        let local_plan = build_local_spawn_plan(false, Some(&turn), None, None);
+        let stdin_json = local_plan.stdin_json.unwrap_or_default();
+        assert!(!stdin_json.contains("cloudflareTurnKeyId"));
+        assert!(!stdin_json.contains("cloudflareApiToken"));
     }
 
     #[test]

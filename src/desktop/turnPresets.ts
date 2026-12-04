@@ -2,6 +2,7 @@ import type { DesktopTurnConfig } from './types';
 
 export type TurnPresetId = 'none' | 'cloudflare' | 'coturn' | 'generic';
 export type TurnCredentialMode = 'none' | 'static' | 'secret';
+export type CloudflareTurnAuthMode = 'manual' | 'api';
 
 export interface TurnPresetDefinition {
   readonly id: TurnPresetId;
@@ -14,6 +15,9 @@ export interface TurnPresetDraft {
   username: string;
   credential: string;
   secret: string;
+  cloudflareAuthMode?: CloudflareTurnAuthMode;
+  cloudflareTurnKeyId?: string;
+  cloudflareApiToken?: string;
 }
 
 export type TurnPresetDraftMap = Record<TurnPresetId, TurnPresetDraft>;
@@ -53,6 +57,13 @@ export function createInitialTurnPresetDrafts(): TurnPresetDraftMap {
         username: '',
         credential: '',
         secret: '',
+        ...(preset.id === 'cloudflare'
+          ? {
+              cloudflareAuthMode: 'manual' as const,
+              cloudflareTurnKeyId: '',
+              cloudflareApiToken: '',
+            }
+          : {}),
       },
     ]),
   ) as TurnPresetDraftMap;
@@ -82,6 +93,19 @@ export function buildTurnConfigFromPreset(
   }
 
   const turnUrls = parseTurnUrls(draft.urlsText);
+  if (preset.id === 'cloudflare' && draft.cloudflareAuthMode === 'api') {
+    const cloudflareTurnKeyId = draft.cloudflareTurnKeyId?.trim() ?? '';
+    const cloudflareApiToken = draft.cloudflareApiToken?.trim() ?? '';
+    if (turnUrls.length === 0 && !cloudflareTurnKeyId && !cloudflareApiToken) {
+      return undefined;
+    }
+    return {
+      ...(turnUrls.length > 0 ? { turnUrls } : {}),
+      cloudflareTurnKeyId,
+      cloudflareApiToken,
+    };
+  }
+
   if (preset.credentialMode === 'secret') {
     const turnSecret = draft.secret.trim();
     if (turnUrls.length === 0 && !turnSecret) {

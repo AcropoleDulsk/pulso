@@ -65,6 +65,15 @@ export interface DesktopDictionary {
     turnUsernameLabel: string;
     turnCredentialLabel: string;
     turnSecretLabel: string;
+    cloudflareAuthModeLabel: string;
+    cloudflareAuthManualLabel: string;
+    cloudflareAuthApiLabel: string;
+    cloudflareApiHint: string;
+    cloudflareTurnKeyIdLabel: string;
+    cloudflareTurnKeyIdPlaceholder: string;
+    cloudflareApiTokenLabel: string;
+    cloudflareApiTokenPlaceholder: string;
+    cloudflareCredentialsRequiredError: string;
     turnPresets: Record<TurnPresetId, { label: string; hint: string; urlsPlaceholder?: string }>;
     testTurnButton: string;
     testingTurnButton: string;
@@ -73,6 +82,8 @@ export interface DesktopDictionary {
     turnProbeAuthFailed: string;
     turnProbeTimeoutOrBlocked: string;
     turnProbeUnavailable: string;
+    turnProbeCloudflareInvalidCredentials: string;
+    turnProbeCloudflareNetworkError: string;
     tunnelActiveBadge: string;
     tunnelErrorNotice: (message: string) => string;
     localOnlyReadyNotice: string;
@@ -156,6 +167,17 @@ const PT_BR: DesktopDictionary = {
     turnUsernameLabel: 'Usuário TURN',
     turnCredentialLabel: 'Credencial TURN',
     turnSecretLabel: 'Segredo compartilhado TURN_SECRET',
+    cloudflareAuthModeLabel: 'Modo de credencial Cloudflare',
+    cloudflareAuthManualLabel: 'Usuário e credencial prontos',
+    cloudflareAuthApiLabel: 'Gerar sob demanda (TURN Key ID + API Token)',
+    cloudflareApiHint:
+      'A Instância consulta a API da Cloudflare Realtime TURN apenas ao iniciar ou ao clicar em "Testar conectividade TURN", mantendo TURN Key ID e API Token somente em RAM.',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID (Cloudflare)',
+    cloudflareTurnKeyIdPlaceholder: 'Ex.: 2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token (Cloudflare)',
+    cloudflareApiTokenPlaceholder: 'Token da chave TURN Realtime',
+    cloudflareCredentialsRequiredError:
+      'Informe um TURN Key ID e um API Token válidos da Cloudflare antes de iniciar a Instância.',
     turnPresets: {
       none: {
         label: 'Nenhum (apenas STUN P2P)',
@@ -163,7 +185,7 @@ const PT_BR: DesktopDictionary = {
       },
       cloudflare: {
         label: 'Cloudflare Realtime TURN (1.000 GB/mês)',
-        hint: 'Pré-preenche os endpoints Anycast da Cloudflare para credenciais estáticas em RAM.',
+        hint: 'Pré-preenche os endpoints Anycast da Cloudflare para credenciais manuais ou geração efêmera sob demanda em RAM.',
         urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
       },
       coturn: {
@@ -189,6 +211,10 @@ const PT_BR: DesktopDictionary = {
       'Tempo limite esgotado ou bloqueio de rede/firewall: não foi possível alocar um candidato relay no servidor TURN.',
     turnProbeUnavailable:
       'WebRTC indisponível neste componente visual para testar a alocação relay agora.',
+    turnProbeCloudflareInvalidCredentials:
+      'TURN Key ID ou API Token da Cloudflare inválido ou rejeitado pela API Realtime TURN.',
+    turnProbeCloudflareNetworkError:
+      'Erro de rede ao consultar a API da Cloudflare Realtime TURN. Verifique sua conexão e tente novamente.',
     tunnelActiveBadge: 'Túnel Cloudflare ativo',
     tunnelErrorNotice: (message) => `Túnel indisponível (${message}). A Instância segue acessível localmente em 127.0.0.1.`,
     localOnlyReadyNotice: 'Instância local ativa sem túnel externo. Abra a Sala no navegador padrão.',
@@ -272,6 +298,17 @@ const EN: DesktopDictionary = {
     turnUsernameLabel: 'TURN username',
     turnCredentialLabel: 'TURN credential',
     turnSecretLabel: 'Shared secret TURN_SECRET',
+    cloudflareAuthModeLabel: 'Cloudflare credential mode',
+    cloudflareAuthManualLabel: 'Manual username & credential',
+    cloudflareAuthApiLabel: 'Generate on demand (TURN Key ID + API Token)',
+    cloudflareApiHint:
+      'The Instance queries the Cloudflare Realtime TURN API only when starting or clicking "Test TURN connectivity", keeping TURN Key ID and API Token strictly in RAM.',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID (Cloudflare)',
+    cloudflareTurnKeyIdPlaceholder: 'e.g. 2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token (Cloudflare)',
+    cloudflareApiTokenPlaceholder: 'Realtime TURN key API token',
+    cloudflareCredentialsRequiredError:
+      'Enter a valid Cloudflare TURN Key ID and API Token before starting the Instance.',
     turnPresets: {
       none: {
         label: 'None (STUN P2P only)',
@@ -279,7 +316,7 @@ const EN: DesktopDictionary = {
       },
       cloudflare: {
         label: 'Cloudflare Realtime TURN (1,000 GB/month)',
-        hint: 'Pre-fills Cloudflare Anycast endpoints for static TURN credentials in RAM.',
+        hint: 'Pre-fills Cloudflare Anycast endpoints for manual credentials or on-demand ephemeral API generation in RAM.',
         urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
       },
       coturn: {
@@ -305,6 +342,10 @@ const EN: DesktopDictionary = {
       'Timed out or blocked by network/firewall: unable to allocate a relay candidate on the TURN server.',
     turnProbeUnavailable:
       'WebRTC is unavailable in this runtime to test relay allocation right now.',
+    turnProbeCloudflareInvalidCredentials:
+      'Invalid Cloudflare TURN Key ID or API Token rejected by the Realtime TURN API.',
+    turnProbeCloudflareNetworkError:
+      'Network error while querying the Cloudflare Realtime TURN API. Check your connection and try again.',
     tunnelActiveBadge: 'Cloudflare tunnel active',
     tunnelErrorNotice: (message) => `Tunnel unavailable (${message}). The Instance remains accessible locally at 127.0.0.1.`,
     localOnlyReadyNotice: 'Local Instance active without external tunnel. Open the Room in your default browser.',
@@ -388,6 +429,17 @@ const ES: DesktopDictionary = {
     turnUsernameLabel: 'Usuario TURN',
     turnCredentialLabel: 'Credencial TURN',
     turnSecretLabel: 'Secreto compartido TURN_SECRET',
+    cloudflareAuthModeLabel: 'Modo de credencial Cloudflare',
+    cloudflareAuthManualLabel: 'Usuario y credencial listos',
+    cloudflareAuthApiLabel: 'Generar bajo demanda (TURN Key ID + API Token)',
+    cloudflareApiHint:
+      'La Instancia consulta la API de Cloudflare Realtime TURN solo al iniciar o al pulsar "Probar conectividad TURN", manteniendo TURN Key ID y API Token únicamente en RAM.',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID (Cloudflare)',
+    cloudflareTurnKeyIdPlaceholder: 'Ej.: 2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token (Cloudflare)',
+    cloudflareApiTokenPlaceholder: 'Token de la clave TURN Realtime',
+    cloudflareCredentialsRequiredError:
+      'Ingresa un TURN Key ID y un API Token válidos de Cloudflare antes de iniciar la Instancia.',
     turnPresets: {
       none: {
         label: 'Ninguno (solo STUN P2P)',
@@ -395,7 +447,7 @@ const ES: DesktopDictionary = {
       },
       cloudflare: {
         label: 'Cloudflare Realtime TURN (1.000 GB/mes)',
-        hint: 'Prellena los endpoints Anycast de Cloudflare para credenciales estáticas en RAM.',
+        hint: 'Prellena los endpoints Anycast de Cloudflare para credenciales manuales o generación efímera bajo demanda en RAM.',
         urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
       },
       coturn: {
@@ -421,6 +473,10 @@ const ES: DesktopDictionary = {
       'Tiempo de espera agotado o bloqueo de red/firewall: no se pudo asignar un candidato relay en el servidor TURN.',
     turnProbeUnavailable:
       'WebRTC no está disponible en este entorno para probar la asignación relay ahora.',
+    turnProbeCloudflareInvalidCredentials:
+      'TURN Key ID o API Token de Cloudflare inválido o rechazado por la API Realtime TURN.',
+    turnProbeCloudflareNetworkError:
+      'Error de red al consultar la API de Cloudflare Realtime TURN. Verifica tu conexión e inténtalo de nuevo.',
     tunnelActiveBadge: 'Túnel Cloudflare activo',
     tunnelErrorNotice: (message) => `Túnel no disponible (${message}). La Instancia sigue accesible localmente en 127.0.0.1.`,
     localOnlyReadyNotice: 'Instancia local activa sin túnel externo. Abre la Sala en tu navegador predeterminado.',
@@ -504,6 +560,17 @@ const ZH_CN: DesktopDictionary = {
     turnUsernameLabel: 'TURN 用户名',
     turnCredentialLabel: 'TURN 凭据',
     turnSecretLabel: '共享密钥 TURN_SECRET',
+    cloudflareAuthModeLabel: 'Cloudflare 凭据模式',
+    cloudflareAuthManualLabel: '手动输入用户名与凭据',
+    cloudflareAuthApiLabel: '按需生成（TURN Key ID + API Token）',
+    cloudflareApiHint:
+      '仅在启动实例或点击“测试 TURN 连通性”时才向 Cloudflare Realtime TURN API 请求临时凭据，TURN Key ID 和 API Token 仅保留在内存中。',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID（Cloudflare）',
+    cloudflareTurnKeyIdPlaceholder: '例如：2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token（Cloudflare）',
+    cloudflareApiTokenPlaceholder: 'Realtime TURN 密钥 API Token',
+    cloudflareCredentialsRequiredError:
+      '启动实例前请先输入有效的 Cloudflare TURN Key ID 和 API Token。',
     turnPresets: {
       none: {
         label: '无（仅 STUN P2P）',
@@ -511,7 +578,7 @@ const ZH_CN: DesktopDictionary = {
       },
       cloudflare: {
         label: 'Cloudflare Realtime TURN（1,000 GB/月）',
-        hint: '预填 Cloudflare Anycast 节点，仅在内存中使用静态 TURN 凭据。',
+        hint: '预填 Cloudflare Anycast 节点，支持手动凭据或仅在内存中按需生成临时凭据。',
         urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
       },
       coturn: {
@@ -537,6 +604,10 @@ const ZH_CN: DesktopDictionary = {
       '连接超时或被网络/防火墙拦截：无法在 TURN 服务器上分配 relay 候选。',
     turnProbeUnavailable:
       '当前运行环境不支持 WebRTC，暂时无法测试 relay 分配。',
+    turnProbeCloudflareInvalidCredentials:
+      'Cloudflare TURN Key ID 或 API Token 无效，或被 Realtime TURN API 拒绝。',
+    turnProbeCloudflareNetworkError:
+      '请求 Cloudflare Realtime TURN API 时发生网络错误，请检查网络连接后重试。',
     tunnelActiveBadge: 'Cloudflare 隧道运行中',
     tunnelErrorNotice: (message) => `隧道不可用（${message}）。实例仍可在本地 127.0.0.1 访问。`,
     localOnlyReadyNotice: '本地实例已启动（未开启外部隧道）。请在默认浏览器中打开房间。',

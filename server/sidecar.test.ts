@@ -8,7 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
 import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
 import { resolveDefaultStaticDir } from './app';
-import { parseSidecarArgs, startSidecar, type SidecarEvent } from './sidecar';
+import {
+  parseSidecarArgs,
+  resolveCloudflareTurnViaStdin,
+  startSidecar,
+  toCliErrorEvent,
+  type SidecarEvent,
+} from './sidecar';
 import type { TorControllerOptions, TorControllerState } from './tor/torController';
 import type { TorControllerLike } from './torLauncher';
 import type { TunnelAdapter, TunnelStartOptions, TunnelState } from './tunnel/tunnelAdapter';
@@ -149,6 +155,16 @@ describe('server/sidecar', () => {
     );
     expect(() => parseSidecarArgs(['--mode', 'local', '--turn-secret', 's3cr3t'])).toThrow(/stdin/i);
     expect(() => parseSidecarArgs(['--mode', 'local', '--turn-credential', 'pass'])).toThrow(/stdin/i);
+    expect(() => parseSidecarArgs(['--mode', 'local', '--cloudflare-turn-key-id', 'key123'])).toThrow(/stdin/i);
+    expect(() => parseSidecarArgs(['--mode', 'local', '--cloudflare-api-token=tok123'])).toThrow(/stdin/i);
+    expect(() => parseSidecarArgs(['--mode', 'local', '--turn-key-id', 'key123'])).toThrow(/stdin/i);
+    expect(() => parseSidecarArgs(['--mode', 'local', '--api-token', 'tok123'])).toThrow(/stdin/i);
+    expect(parseSidecarArgs(['--mode', 'local', '--resolve-cloudflare-turn'])).toMatchObject({
+      mode: 'local',
+      resolveCloudflareTurn: true,
+      stdinConfig: true,
+    });
+    expect(() => parseSidecarArgs(['--mode', 'tor', '--resolve-cloudflare-turn'])).toThrow(/Tor/i);
     expect(() => parseSidecarArgs(['--mode', 'invalid'])).toThrow(/Invalid sidecar mode/i);
   });
 
@@ -445,6 +461,236 @@ describe('server/sidecar', () => {
     ).rejects.toThrow(/TURN configuration is not permitted in Tor mode/i);
 
     expect(stdoutChunks.join('') + stderrChunks.join('')).not.toContain('super-secret-turn-token');
+  });
+
+  it('fetches ephemeral Cloudflare TURN credentials on demand via stdin in local mode and zeroes secrets on stop', async () => {
+    const staticDir = makeTempDir('pulso-sidecar-cf-');
+    writeFileSync(join(staticDir, 'index.html'), '<html><body>PULSO</body></html>', 'utf8');
+
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
+    stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        iceServers: [
+          {
+            urls: [
+              'turn:turn.cloudflare.com:3478?transport=udp',
+              'turns:turn.cloudflare.com:5349?transport=tcp',
+            ],
+            username: 'cf-ephemeral-user',
+            credential: 'cf-ephemeral-cred',
+          },
+        ],
+      }),
+    });
+
+    stdin.write(
+      JSON.stringify({
+        turnConfig: {
+          turnUrls: ['turns:turn.cloudflare.com:5349?transport=tcp'],
+          cloudflareTurnKeyId: 'cf-key-id-999',
+          cloudflareApiToken: 'cf-super-secret-api-token',
+          turnTtlSeconds: 1800,
+        },
+      }) + '\n',
+    );
+
+    const handle = await startSidecar({
+      mode: 'local',
+      port: 0,
+      staticDir,
+      stdinConfig: true,
+      stdin,
+      stdout,
+      stderr,
+      env: {},
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+    cleanups.push(() => handle.stop());
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'https://rtc.live.cloudflare.com/v1/turn/keys/cf-key-id-999/credentials/generate-ice-servers',
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ ttl: 1800 }),
+      }),
+    );
+
+    const runtimeRes = await handle.app.inject({ method: 'GET', url: '/api/runtime' });
+    expect(runtimeRes.json()).toMatchObject({
+      runtimeMode: 'normal',
+      turnConfigured: true,
+    });
+
+    const ws = await handle.app.injectWS('/ws');
+    cleanups.push(() => {
+      if (ws.readyState === 0 || ws.readyState === 1) ws.close();
+    });
+    const joinAuthKey = await deriveJoinAuthKey(SIDECAR_TEST_SECRET, 'C4F9-T2M8');
+    const joinedP = nextServerMessage(ws);
+    ws.send(
+      JSON.stringify({
+        type: 'create_room',
+        version: WS_PROTOCOL_VERSION,
+        roomCode: 'C4F9-T2M8',
+        displayName: 'Host',
+        mode: 'normal',
+        joinAuthKey,
+      }),
+    );
+    const joined = await joinedP;
+    expect(joined.type).toBe('room_joined');
+    if (joined.type === 'room_joined') {
+      expect(joined.iceServers).toEqual(
+        expect.arrayContaining([
+          {
+            urls: ['turns:turn.cloudflare.com:5349?transport=tcp'],
+            username: 'cf-ephemeral-user',
+            credential: 'cf-ephemeral-cred',
+          },
+        ]),
+      );
+    }
+
+    await handle.stop();
+    const allLogs = stdoutChunks.join('') + stderrChunks.join('');
+    expect(allLogs).not.toContain('cf-key-id-999');
+    expect(allLogs).not.toContain('cf-super-secret-api-token');
+  });
+
+  it('emits structured error and rejects startup when Cloudflare TURN API fails without leaking secrets', async () => {
+    const staticDir = makeTempDir('pulso-sidecar-cf-err-');
+    writeFileSync(join(staticDir, 'index.html'), '<html><body>PULSO</body></html>', 'utf8');
+
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
+    stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
+
+    const fetchMock = vi.fn().mockResolvedValue({ ok: false, status: 401 });
+    stdin.write(
+      JSON.stringify({
+        turnConfig: {
+          cloudflareTurnKeyId: 'cf-bad-key-id',
+          cloudflareApiToken: 'cf-bad-secret-token',
+        },
+      }) + '\n',
+    );
+
+    let thrownErr: unknown;
+    try {
+      await startSidecar({
+        mode: 'local',
+        port: 0,
+        staticDir,
+        stdinConfig: true,
+        stdin,
+        stdout,
+        stderr,
+        env: {},
+        fetchFn: fetchMock as unknown as typeof fetch,
+      });
+    } catch (err) {
+      thrownErr = err;
+    }
+
+    expect(thrownErr).toBeInstanceOf(Error);
+    expect((thrownErr as Error).message).toMatch(/Invalid Cloudflare TURN Key ID or API Token/i);
+    // CLI error handler must NOT emit a second uncoded error event after startSidecar already emitted one
+    expect(toCliErrorEvent(thrownErr)).toBeNull();
+
+    const events = parseNdjson(stdoutChunks);
+    expect(events).toEqual([
+      {
+        event: 'error',
+        code: 'cloudflare_invalid_credentials',
+        message: 'Invalid Cloudflare TURN Key ID or API Token',
+      },
+    ]);
+    const allLogs = stdoutChunks.join('') + stderrChunks.join('');
+    expect(allLogs).not.toContain('cf-bad-key-id');
+    expect(allLogs).not.toContain('cf-bad-secret-token');
+  });
+
+  it('resolves ephemeral Cloudflare TURN credentials on demand via stdin one-shot mode and blocks Tor mode', async () => {
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const chunks: string[] = [];
+    stdout.on('data', (chunk) => chunks.push(chunk.toString('utf8')));
+
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 201,
+      json: async () => ({
+        iceServers: [
+          {
+            urls: ['turn:turn.cloudflare.com:3478?transport=udp'],
+            username: 'probe-user',
+            credential: 'probe-cred',
+          },
+        ],
+      }),
+    });
+
+    stdin.end(
+      JSON.stringify({
+        turnConfig: {
+          cloudflareTurnKeyId: 'probe-key-id',
+          cloudflareApiToken: 'probe-secret-token',
+          turnTtlSeconds: 300,
+        },
+      }) + '\n',
+    );
+
+    const result = await resolveCloudflareTurnViaStdin({
+      mode: 'local',
+      stdin,
+      stdout,
+      fetchFn: fetchMock as unknown as typeof fetch,
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      urls: ['turn:turn.cloudflare.com:3478?transport=udp'],
+      username: 'probe-user',
+      credential: 'probe-cred',
+    });
+    expect(JSON.parse(chunks.join('').trim())).toEqual(result);
+    expect(chunks.join('')).not.toContain('probe-key-id');
+    expect(chunks.join('')).not.toContain('probe-secret-token');
+
+    // Tor mode refuses Cloudflare TURN resolution without touching fetch
+    const torFetchSpy = vi.fn();
+    const torStdin = new PassThrough();
+    torStdin.end(
+      JSON.stringify({
+        turnConfig: {
+          cloudflareTurnKeyId: 'probe-key-id',
+          cloudflareApiToken: 'probe-secret-token',
+        },
+      }) + '\n',
+    );
+    await expect(
+      resolveCloudflareTurnViaStdin({
+        mode: 'tor',
+        stdin: torStdin,
+        stdout: new PassThrough(),
+        fetchFn: torFetchSpy as unknown as typeof fetch,
+      }),
+    ).rejects.toThrow(/Tor/i);
+    expect(torFetchSpy).not.toHaveBeenCalled();
   });
 
   it('never reads host TURN_* env vars or exposes turnConfigured/iceServers in Tor mode', async () => {

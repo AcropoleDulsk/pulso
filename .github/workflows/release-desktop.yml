@@ -142,7 +142,7 @@ jobs:
         run: |
           npm run build
           npm run build:desktop-ui
-          node scripts/build-sidecar.mjs --target ${{ matrix.platform.rust_triple }}
+          node scripts/build-sidecar.mjs --target ${{ matrix.platform.rust_triple }} --flavor ${{ matrix.flavor }}
           node scripts/package-desktop.mjs --flavor ${{ matrix.flavor }} --target ${{ matrix.platform.rust_triple }} --version ${{ steps.prep.outputs.version }}
 
       - name: Configure optional code signing environment (ad-hoc '-' fallback)
