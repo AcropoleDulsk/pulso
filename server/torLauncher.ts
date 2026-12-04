@@ -100,6 +100,7 @@ export async function startTorServer(options: StartTorServerOptions = {}): Promi
       clock: options.clock,
       staticDir: resolvedStaticDir,
       getRuntimeInfo,
+      iceServersProvider: () => [],
       onAllRoomsClosed:
         options.autoStopOnRoomClose === false
           ? undefined

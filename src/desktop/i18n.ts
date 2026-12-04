@@ -1,4 +1,5 @@
 import type { Locale } from '../domain/types';
+import type { TurnPresetId } from './turnPresets';
 import type { TorBootstrapPhase } from './types';
 
 export interface DesktopDictionary {
@@ -56,12 +57,15 @@ export interface DesktopDictionary {
     startWithTunnelButton: string;
     startLocalOnlyButton: string;
     advancedOptionsToggle: string;
+    turnPresetGroupLabel: string;
     turnRamNotice: string;
+    turnMetadataNotice: string;
     turnUrlsLabel: string;
     turnUrlsPlaceholder: string;
     turnUsernameLabel: string;
     turnCredentialLabel: string;
     turnSecretLabel: string;
+    turnPresets: Record<TurnPresetId, { label: string; hint: string; urlsPlaceholder?: string }>;
     tunnelActiveBadge: string;
     tunnelErrorNotice: (message: string) => string;
     localOnlyReadyNotice: string;
@@ -137,12 +141,35 @@ const PT_BR: DesktopDictionary = {
     startWithTunnelButton: 'Iniciar Instância com Túnel',
     startLocalOnlyButton: 'Iniciar apenas local',
     advancedOptionsToggle: 'Opções avançadas (TURN externo em RAM)',
-    turnRamNotice: 'Credenciais TURN ficam apenas em RAM e seguem via stdin para o processo local, sem gravação em disco.',
-    turnUrlsLabel: 'URLs TURN (separadas por vírgula)',
+    turnPresetGroupLabel: 'Preset TURN em RAM',
+    turnRamNotice: 'URLs e credenciais TURN permanecem apenas em RAM (nunca persistidas em disco) e seguem via stdin para a Instância local.',
+    turnMetadataNotice: 'Apenas a Chamada de Vídeo usa o TURN configurado: o operador do TURN observa endereços IP, horários e volume de tráfego, sem acessar o conteúdo cifrado ponta a ponta.',
+    turnUrlsLabel: 'URLs TURN (separadas por vírgula ou quebra de linha)',
     turnUrlsPlaceholder: 'turn:turn.exemplo.org:3478,turns:turn.exemplo.org:5349',
-    turnUsernameLabel: 'Usuário TURN (opcional)',
-    turnCredentialLabel: 'Credencial TURN (opcional)',
-    turnSecretLabel: 'Segredo compartilhado TURN_SECRET (opcional)',
+    turnUsernameLabel: 'Usuário TURN',
+    turnCredentialLabel: 'Credencial TURN',
+    turnSecretLabel: 'Segredo compartilhado TURN_SECRET',
+    turnPresets: {
+      none: {
+        label: 'Nenhum (apenas STUN P2P)',
+        hint: 'Padrão sem TURN externo. A Chamada de Vídeo tenta conexão direta P2P.',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN (1.000 GB/mês)',
+        hint: 'Pré-preenche os endpoints Anycast da Cloudflare para credenciais estáticas em RAM.',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: 'coturn próprio (TURN_SECRET)',
+        hint: 'Para servidor coturn auto-hospedado com credenciais efêmeras via segredo compartilhado TURN_SECRET.',
+        urlsPlaceholder: 'turn:turn.seudominio.com:3478?transport=udp,turns:turn.seudominio.com:5349?transport=tcp',
+      },
+      generic: {
+        label: 'TURN genérico (Metered / ExpressTURN)',
+        hint: 'Para serviços TURN compatíveis com URLs, usuário e credencial estática em RAM.',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
     tunnelActiveBadge: 'Túnel Cloudflare ativo',
     tunnelErrorNotice: (message) => `Túnel indisponível (${message}). A Instância segue acessível localmente em 127.0.0.1.`,
     localOnlyReadyNotice: 'Instância local ativa sem túnel externo. Abra a Sala no navegador padrão.',
@@ -218,12 +245,35 @@ const EN: DesktopDictionary = {
     startWithTunnelButton: 'Start Instance with Tunnel',
     startLocalOnlyButton: 'Start local only',
     advancedOptionsToggle: 'Advanced options (RAM-only external TURN)',
-    turnRamNotice: 'TURN credentials stay strictly in RAM and pass via stdin to the local process without touching disk.',
-    turnUrlsLabel: 'TURN URLs (comma-separated)',
+    turnPresetGroupLabel: 'RAM-only TURN preset',
+    turnRamNotice: 'TURN URLs and credentials stay strictly in RAM (never persisted to disk) and pass via stdin to the local Instance.',
+    turnMetadataNotice: 'Only Video Calls use the configured TURN relay: the TURN operator observes IP addresses, timestamps, and traffic volume, without accessing end-to-end encrypted content.',
+    turnUrlsLabel: 'TURN URLs (comma or newline separated)',
     turnUrlsPlaceholder: 'turn:turn.example.org:3478,turns:turn.example.org:5349',
-    turnUsernameLabel: 'TURN username (optional)',
-    turnCredentialLabel: 'TURN credential (optional)',
-    turnSecretLabel: 'Shared secret TURN_SECRET (optional)',
+    turnUsernameLabel: 'TURN username',
+    turnCredentialLabel: 'TURN credential',
+    turnSecretLabel: 'Shared secret TURN_SECRET',
+    turnPresets: {
+      none: {
+        label: 'None (STUN P2P only)',
+        hint: 'Default without external TURN. Video Calls attempt direct P2P connections.',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN (1,000 GB/month)',
+        hint: 'Pre-fills Cloudflare Anycast endpoints for static TURN credentials in RAM.',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: 'Self-hosted coturn (TURN_SECRET)',
+        hint: 'For your own coturn server using ephemeral credentials derived from shared TURN_SECRET.',
+        urlsPlaceholder: 'turn:turn.yourdomain.com:3478?transport=udp,turns:turn.yourdomain.com:5349?transport=tcp',
+      },
+      generic: {
+        label: 'Generic TURN (Metered / ExpressTURN)',
+        hint: 'For TURN services using URLs, username, and static credential in RAM.',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
     tunnelActiveBadge: 'Cloudflare tunnel active',
     tunnelErrorNotice: (message) => `Tunnel unavailable (${message}). The Instance remains accessible locally at 127.0.0.1.`,
     localOnlyReadyNotice: 'Local Instance active without external tunnel. Open the Room in your default browser.',
@@ -299,12 +349,35 @@ const ES: DesktopDictionary = {
     startWithTunnelButton: 'Iniciar Instancia con Túnel',
     startLocalOnlyButton: 'Iniciar solo local',
     advancedOptionsToggle: 'Opciones avanzadas (TURN externo en RAM)',
-    turnRamNotice: 'Las credenciales TURN permanecen solo en RAM y se envían por stdin al proceso local, sin guardarse en disco.',
-    turnUrlsLabel: 'URLs TURN (separadas por coma)',
+    turnPresetGroupLabel: 'Preajuste TURN en RAM',
+    turnRamNotice: 'Las URLs y credenciales TURN permanecen solo en RAM (nunca se guardan en disco) y se envían por stdin a la Instancia local.',
+    turnMetadataNotice: 'Solo la Videollamada usa el TURN configurado: el operador del TURN observa direcciones IP, horarios y volumen de tráfico, sin acceder al contenido cifrado de extremo a extremo.',
+    turnUrlsLabel: 'URLs TURN (separadas por coma o salto de línea)',
     turnUrlsPlaceholder: 'turn:turn.ejemplo.org:3478,turns:turn.ejemplo.org:5349',
-    turnUsernameLabel: 'Usuario TURN (opcional)',
-    turnCredentialLabel: 'Credencial TURN (opcional)',
-    turnSecretLabel: 'Secreto compartido TURN_SECRET (opcional)',
+    turnUsernameLabel: 'Usuario TURN',
+    turnCredentialLabel: 'Credencial TURN',
+    turnSecretLabel: 'Secreto compartido TURN_SECRET',
+    turnPresets: {
+      none: {
+        label: 'Ninguno (solo STUN P2P)',
+        hint: 'Predeterminado sin TURN externo. La Videollamada intenta conexión directa P2P.',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN (1.000 GB/mes)',
+        hint: 'Prellena los endpoints Anycast de Cloudflare para credenciales estáticas en RAM.',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: 'coturn propio (TURN_SECRET)',
+        hint: 'Para servidor coturn autoalojado con credenciales efímeras generadas con TURN_SECRET.',
+        urlsPlaceholder: 'turn:turn.tudominio.com:3478?transport=udp,turns:turn.tudominio.com:5349?transport=tcp',
+      },
+      generic: {
+        label: 'TURN genérico (Metered / ExpressTURN)',
+        hint: 'Para servicios TURN compatibles con URLs, usuario y credencial estática en RAM.',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
     tunnelActiveBadge: 'Túnel Cloudflare activo',
     tunnelErrorNotice: (message) => `Túnel no disponible (${message}). La Instancia sigue accesible localmente en 127.0.0.1.`,
     localOnlyReadyNotice: 'Instancia local activa sin túnel externo. Abre la Sala en tu navegador predeterminado.',
@@ -380,12 +453,35 @@ const ZH_CN: DesktopDictionary = {
     startWithTunnelButton: '启动实例并开启隧道',
     startLocalOnlyButton: '仅本地启动',
     advancedOptionsToggle: '高级选项（仅内存中的外部 TURN）',
-    turnRamNotice: 'TURN 凭据仅保留在内存中并通过 stdin 传递给本地进程，绝不写入磁盘。',
-    turnUrlsLabel: 'TURN URL（逗号分隔）',
+    turnPresetGroupLabel: '仅内存 TURN 预设',
+    turnRamNotice: 'TURN URL 和凭据仅保留在内存中（绝不写入磁盘），并通过 stdin 传递给本地实例。',
+    turnMetadataNotice: '仅视频通话会使用所配置的 TURN 中继：TURN 运营方可观测 IP 地址、连接时间与流量大小，但无法访问端到端加密内容。',
+    turnUrlsLabel: 'TURN URL（逗号或换行分隔）',
     turnUrlsPlaceholder: 'turn:turn.example.org:3478,turns:turn.example.org:5349',
-    turnUsernameLabel: 'TURN 用户名（可选）',
-    turnCredentialLabel: 'TURN 凭据（可选）',
-    turnSecretLabel: 'TURN_SECRET 共享密钥（可选）',
+    turnUsernameLabel: 'TURN 用户名',
+    turnCredentialLabel: 'TURN 凭据',
+    turnSecretLabel: '共享密钥 TURN_SECRET',
+    turnPresets: {
+      none: {
+        label: '无（仅 STUN P2P）',
+        hint: '默认不使用外部 TURN，视频通话将尝试直接 P2P 连接。',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN（1,000 GB/月）',
+        hint: '预填 Cloudflare Anycast 节点，仅在内存中使用静态 TURN 凭据。',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: '自建 coturn（TURN_SECRET）',
+        hint: '适用于自建 coturn 服务器，使用共享密钥 TURN_SECRET 生成临时凭据。',
+        urlsPlaceholder: 'turn:turn.yourdomain.com:3478?transport=udp,turns:turn.yourdomain.com:5349?transport=tcp',
+      },
+      generic: {
+        label: '通用 TURN（Metered / ExpressTURN）',
+        hint: '适用于使用 URL、用户名和静态凭据的 TURN 服务（仅保留在内存中）。',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
     tunnelActiveBadge: 'Cloudflare 隧道运行中',
     tunnelErrorNotice: (message) => `隧道不可用（${message}）。实例仍可在本地 127.0.0.1 访问。`,
     localOnlyReadyNotice: '本地实例已启动（未开启外部隧道）。请在默认浏览器中打开房间。',

@@ -525,6 +525,10 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
   let customBridges = options.customBridges;
   let turnConfig = options.turnConfig;
 
+  if (mode === 'tor' && turnConfig !== undefined) {
+    throw new Error('TURN configuration is not permitted in Tor mode');
+  }
+
   const needsStdinConfig =
     Boolean(options.stdinConfig) ||
     (mode === 'tor' && bridgeMode === 'custom' && customBridges === undefined);
@@ -539,6 +543,10 @@ export async function startSidecar(options: StartSidecarOptions = {}): Promise<S
     if (turnConfig === undefined && stdinData.turnConfig !== undefined) {
       turnConfig = stdinData.turnConfig;
     }
+  }
+
+  if (mode === 'tor' && turnConfig !== undefined) {
+    throw new Error('TURN configuration is not permitted in Tor mode');
   }
 
   if (mode === 'tor' && bridgeMode === 'custom' && customBridges === undefined) {

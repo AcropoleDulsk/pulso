@@ -270,8 +270,9 @@ describe('DesktopPanel', () => {
     expect(screen.getByText(/modelo de confiança do túnel/i)).toBeInTheDocument();
     expect(screen.getByText(/cloudflare/i)).toBeInTheDocument();
 
-    // Open collapsible Opções avançadas and enter RAM-only TURN credentials
+    // Open collapsible Opções avançadas, select generic TURN preset, and enter RAM-only TURN credentials
     await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    await user.click(screen.getByRole('radio', { name: /turn genérico/i }));
     await user.type(screen.getByLabelText(/urls turn/i), 'turn:turn.example.org:3478');
     await user.type(screen.getByLabelText(/usuário turn/i), 'alice');
     await user.type(screen.getByLabelText(/credencial turn/i), 'ram-secret');
@@ -374,5 +375,153 @@ describe('DesktopPanel', () => {
     await user.selectOptions(localeSelect, 'zh-CN');
     expect(screen.getByRole('button', { name: /启动实例并开启隧道/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /检查更新/i })).toBeInTheDocument();
+  });
+
+  it('defaults to Nenhum (apenas STUN P2P), hides credential fields, and displays RAM + Video Call metadata notice', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+
+    const presetGroup = screen.getByRole('radiogroup', { name: /preset turn em ram/i });
+    const noneRadio = within(presetGroup).getByRole('radio', { name: /nenhum \(apenas stun p2p\)/i });
+    expect(noneRadio).toBeChecked();
+
+    expect(screen.getByText(/permanecem apenas em ram/i)).toBeInTheDocument();
+    expect(screen.getByText(/apenas a chamada de vídeo usa o turn configurado/i)).toBeInTheDocument();
+    expect(screen.getByText(/operador do turn observa endereços ip/i)).toBeInTheDocument();
+
+    expect(screen.queryByLabelText(/urls turn/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/usuário turn/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/credencial turn/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^segredo compartilhado turn_secret$/i)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /iniciar apenas local/i }));
+    expect(mock.startLocalInstance).toHaveBeenCalledWith({
+      enableTunnel: false,
+      turnConfig: undefined,
+    });
+  });
+
+  it('pre-fills editable Cloudflare Anycast URLs with zero embedded credentials and allows Host manual override', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    await user.click(screen.getByRole('radio', { name: /cloudflare realtime turn \(1\.000 gb\/mês\)/i }));
+
+    const urlsInput = screen.getByLabelText(/urls turn/i) as HTMLTextAreaElement;
+    const usernameInput = screen.getByLabelText(/usuário turn/i) as HTMLInputElement;
+    const credentialInput = screen.getByLabelText(/credencial turn/i) as HTMLInputElement;
+
+    expect(urlsInput.value).toContain('turn:turn.cloudflare.com:3478?transport=udp');
+    expect(urlsInput.value).toContain('turn:turn.cloudflare.com:3478?transport=tcp');
+    expect(urlsInput.value).toContain('turns:turn.cloudflare.com:5349?transport=tcp');
+    expect(usernameInput.value).toBe('');
+    expect(credentialInput.value).toBe('');
+    expect(screen.queryByLabelText(/^segredo compartilhado turn_secret$/i)).not.toBeInTheDocument();
+
+    // Host manually overrides pre-filled URLs and enters credentials in RAM
+    await user.clear(urlsInput);
+    await user.type(urlsInput, 'turns:custom.cloudflare.example:5349?transport=tcp');
+    await user.type(usernameInput, 'cf-key-user');
+    await user.type(credentialInput, 'cf-ram-token');
+
+    await user.click(screen.getByRole('button', { name: /iniciar apenas local/i }));
+    expect(mock.startLocalInstance).toHaveBeenCalledWith({
+      enableTunnel: false,
+      turnConfig: {
+        turnUrls: ['turns:custom.cloudflare.example:5349?transport=tcp'],
+        turnUsername: 'cf-key-user',
+        turnCredential: 'cf-ram-token',
+      },
+    });
+    expect(window.localStorage?.length ?? 0).toBe(0);
+    expect(window.sessionStorage?.length ?? 0).toBe(0);
+  });
+
+  it('shows only TURN_SECRET for coturn preset and clears TURN payload when switching back to Nenhum', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+
+    // Visit Cloudflare first, then switch to coturn to verify drafts stay isolated
+    await user.click(screen.getByRole('radio', { name: /cloudflare realtime turn/i }));
+    await user.click(screen.getByRole('radio', { name: /coturn próprio \(turn_secret\)/i }));
+
+    const urlsInput = screen.getByLabelText(/urls turn/i) as HTMLTextAreaElement;
+    const secretInput = screen.getByLabelText(/^segredo compartilhado turn_secret$/i) as HTMLInputElement;
+    expect(urlsInput.value).toBe('');
+    expect(secretInput.value).toBe('');
+    expect(screen.queryByLabelText(/usuário turn/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/credencial turn/i)).not.toBeInTheDocument();
+
+    await user.type(urlsInput, 'turn:coturn.example.org:3478?transport=udp');
+    await user.type(secretInput, 'shared-hmac-ram');
+
+    // Switch back to None -> hides fields and sends undefined
+    await user.click(screen.getByRole('radio', { name: /nenhum \(apenas stun p2p\)/i }));
+    expect(screen.queryByLabelText(/urls turn/i)).not.toBeInTheDocument();
+
+    // Switch back to coturn -> preserved in RAM and starts cleanly
+    await user.click(screen.getByRole('radio', { name: /coturn próprio \(turn_secret\)/i }));
+    await user.click(screen.getByRole('button', { name: /iniciar apenas local/i }));
+
+    expect(mock.startLocalInstance).toHaveBeenCalledWith({
+      enableTunnel: false,
+      turnConfig: {
+        turnUrls: ['turn:coturn.example.org:3478?transport=udp'],
+        turnSecret: 'shared-hmac-ram',
+      },
+    });
+  });
+
+  it('localizes TURN preset labels, RAM notice, and metadata notice across all 4 locales', async () => {
+    const user = userEvent.setup();
+    const mock = createMockBridge('local');
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Local \/ Túnel/i)).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: /opções avançadas/i }));
+    const localeSelect = screen.getByLabelText(/idioma/i);
+
+    await user.selectOptions(localeSelect, 'en');
+    expect(screen.getByRole('radio', { name: /none \(stun p2p only\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /cloudflare realtime turn \(1,000 gb\/month\)/i })).toBeInTheDocument();
+    expect(screen.getByText(/only video calls use the configured turn relay/i)).toBeInTheDocument();
+
+    await user.selectOptions(localeSelect, 'es');
+    expect(screen.getByRole('radio', { name: /ninguno \(solo stun p2p\)/i })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /cloudflare realtime turn \(1\.000 gb\/mes\)/i })).toBeInTheDocument();
+    expect(screen.getByText(/solo la videollamada usa el turn configurado/i)).toBeInTheDocument();
+
+    await user.selectOptions(localeSelect, 'zh-CN');
+    expect(screen.getByRole('radio', { name: /无（仅 stun p2p）/i })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: /cloudflare realtime turn（1,000 gb\/月）/i })).toBeInTheDocument();
+    expect(screen.getByText(/仅视频通话会使用所配置的 turn 中继/i)).toBeInTheDocument();
+  });
+
+  it('never renders TURN options, presets, or inputs in PULSO Tor flavor', async () => {
+    const mock = createMockBridge('tor');
+
+    render(<DesktopPanel bridge={mock.bridge} initialLocale="pt-br" />);
+    await waitFor(() => expect(screen.getByText(/PULSO Tor/i)).toBeInTheDocument());
+
+    expect(screen.queryByRole('button', { name: /opções avançadas/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('radiogroup', { name: /turn/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/cloudflare realtime turn/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/urls turn/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/turn_secret/i)).not.toBeInTheDocument();
   });
 });

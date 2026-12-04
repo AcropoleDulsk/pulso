@@ -24,11 +24,20 @@ import { createTauriDesktopBridge } from './tauriBridge';
 import type {
   DesktopBridge,
   DesktopFlavorInfo,
-  DesktopTurnConfig,
   SidecarEvent,
   TorBootstrapPhase,
   TorBridgeMode,
 } from './types';
+import {
+  DEFAULT_TURN_PRESET_ID,
+  TURN_PRESETS,
+  buildTurnConfigFromPreset,
+  createInitialTurnPresetDrafts,
+  getTurnPresetDefinition,
+  type TurnPresetDraft,
+  type TurnPresetDraftMap,
+  type TurnPresetId,
+} from './turnPresets';
 
 export interface DesktopPanelProps {
   bridge?: DesktopBridge;
@@ -68,37 +77,6 @@ const INITIAL_STATE: PanelState = {
   torProgress: 0,
 };
 
-function parseTurnInput(input: {
-  turnUrlsText: string;
-  turnUsername: string;
-  turnCredential: string;
-  turnSecret: string;
-}): DesktopTurnConfig | undefined {
-  const turnUrls = input.turnUrlsText
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  const turnUsername = input.turnUsername.trim();
-  const turnCredential = input.turnCredential.trim();
-  const turnSecret = input.turnSecret.trim();
-
-  if (
-    turnUrls.length === 0 &&
-    !turnUsername &&
-    !turnCredential &&
-    !turnSecret
-  ) {
-    return undefined;
-  }
-
-  return {
-    ...(turnUrls.length > 0 ? { turnUrls } : {}),
-    ...(turnUsername ? { turnUsername } : {}),
-    ...(turnCredential ? { turnCredential } : {}),
-    ...(turnSecret ? { turnSecret } : {}),
-  };
-}
-
 function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   const { locale, setLocale, t } = useI18n();
   const { theme, toggleTheme } = useTheme();
@@ -116,12 +94,25 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
 
   // Local flavor RAM-only TURN options + manual update check state
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [turnUrlsText, setTurnUrlsText] = useState('');
-  const [turnUsername, setTurnUsername] = useState('');
-  const [turnCredential, setTurnCredential] = useState('');
-  const [turnSecret, setTurnSecret] = useState('');
+  const [turnPreset, setTurnPreset] = useState<TurnPresetId>(DEFAULT_TURN_PRESET_ID);
+  const [turnDrafts, setTurnDrafts] = useState<TurnPresetDraftMap>(() =>
+    createInitialTurnPresetDrafts(),
+  );
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+
+  const updateActiveTurnDraft = (patch: Partial<TurnPresetDraft>) => {
+    setTurnDrafts((prev) => ({
+      ...prev,
+      [turnPreset]: {
+        ...prev[turnPreset],
+        ...patch,
+      },
+    }));
+  };
+
+  const activeTurnPreset = getTurnPresetDefinition(turnPreset);
+  const activeTurnDraft = turnDrafts[turnPreset];
 
   useEffect(() => {
     let active = true;
@@ -296,12 +287,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
 
   const handleStartLocal = async (enableTunnel: boolean) => {
     setValidationError(null);
-    const turnConfig = parseTurnInput({
-      turnUrlsText,
-      turnUsername,
-      turnCredential,
-      turnSecret,
-    });
+    const turnConfig = buildTurnConfigFromPreset(turnPreset, activeTurnDraft);
 
     setState({
       ...INITIAL_STATE,
@@ -677,63 +663,130 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 </button>
 
                 {advancedOpen && (
-                  <div className="border-t border-line px-3.5 py-3 flex flex-col gap-2.5 text-xs">
-                    <p className="text-ink-2">{dt.local.turnRamNotice}</p>
-                    <div>
-                      <label htmlFor="turn-urls-input" className="block font-medium text-ink">
-                        {dt.local.turnUrlsLabel}
-                      </label>
-                      <input
-                        id="turn-urls-input"
-                        type="text"
-                        value={turnUrlsText}
-                        onChange={(e) => setTurnUrlsText(e.target.value)}
-                        disabled={!canStart}
-                        placeholder={dt.local.turnUrlsPlaceholder}
-                        className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                      />
+                  <div className="border-t border-line px-3.5 py-3 flex flex-col gap-3 text-xs">
+                    <div className="rounded-xl border border-line bg-surface/80 px-3 py-2 text-ink-2 leading-relaxed flex flex-col gap-1">
+                      <p>{dt.local.turnRamNotice}</p>
+                      <p>{dt.local.turnMetadataNotice}</p>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label htmlFor="turn-username-input" className="block font-medium text-ink">
-                          {dt.local.turnUsernameLabel}
-                        </label>
-                        <input
-                          id="turn-username-input"
-                          type="text"
-                          value={turnUsername}
-                          onChange={(e) => setTurnUsername(e.target.value)}
-                          disabled={!canStart}
-                          className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                        />
+
+                    <fieldset disabled={!canStart}>
+                      <legend className="text-xs font-semibold text-ink mb-2">
+                        {dt.local.turnPresetGroupLabel}
+                      </legend>
+                      <div
+                        role="radiogroup"
+                        aria-label={dt.local.turnPresetGroupLabel}
+                        className="flex flex-col gap-1.5"
+                      >
+                        {TURN_PRESETS.map((preset) => {
+                          const copy = dt.local.turnPresets[preset.id];
+                          const isSelected = turnPreset === preset.id;
+                          return (
+                            <label
+                              key={preset.id}
+                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${
+                                isSelected
+                                  ? 'border-accent bg-accent-soft'
+                                  : 'border-line bg-surface/60 hover:border-line-strong'
+                              } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                            >
+                              <input
+                                type="radio"
+                                name="turn-preset"
+                                value={preset.id}
+                                checked={isSelected}
+                                onChange={() => setTurnPreset(preset.id)}
+                                disabled={!canStart}
+                                className="mt-0.5 accent-accent"
+                              />
+                              <span className="flex flex-col">
+                                <span className="text-xs font-semibold text-ink">{copy.label}</span>
+                                <span className="text-[11px] text-ink-2 leading-snug">{copy.hint}</span>
+                              </span>
+                            </label>
+                          );
+                        })}
                       </div>
-                      <div>
-                        <label htmlFor="turn-credential-input" className="block font-medium text-ink">
-                          {dt.local.turnCredentialLabel}
-                        </label>
-                        <input
-                          id="turn-credential-input"
-                          type="password"
-                          value={turnCredential}
-                          onChange={(e) => setTurnCredential(e.target.value)}
-                          disabled={!canStart}
-                          className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                        />
+                    </fieldset>
+
+                    {activeTurnPreset.credentialMode !== 'none' && (
+                      <div className="flex flex-col gap-2.5">
+                        <div>
+                          <label htmlFor="turn-urls-input" className="block font-medium text-ink">
+                            {dt.local.turnUrlsLabel}
+                          </label>
+                          <textarea
+                            id="turn-urls-input"
+                            rows={2}
+                            value={activeTurnDraft.urlsText}
+                            onChange={(e) => updateActiveTurnDraft({ urlsText: e.target.value })}
+                            disabled={!canStart}
+                            placeholder={
+                              dt.local.turnPresets[turnPreset].urlsPlaceholder ??
+                              dt.local.turnUrlsPlaceholder
+                            }
+                            className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                          />
+                        </div>
+
+                        {activeTurnPreset.credentialMode === 'static' && (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label
+                                htmlFor="turn-username-input"
+                                className="block font-medium text-ink"
+                              >
+                                {dt.local.turnUsernameLabel}
+                              </label>
+                              <input
+                                id="turn-username-input"
+                                type="text"
+                                value={activeTurnDraft.username}
+                                onChange={(e) =>
+                                  updateActiveTurnDraft({ username: e.target.value })
+                                }
+                                disabled={!canStart}
+                                className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                              />
+                            </div>
+                            <div>
+                              <label
+                                htmlFor="turn-credential-input"
+                                className="block font-medium text-ink"
+                              >
+                                {dt.local.turnCredentialLabel}
+                              </label>
+                              <input
+                                id="turn-credential-input"
+                                type="password"
+                                value={activeTurnDraft.credential}
+                                onChange={(e) =>
+                                  updateActiveTurnDraft({ credential: e.target.value })
+                                }
+                                disabled={!canStart}
+                                className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {activeTurnPreset.credentialMode === 'secret' && (
+                          <div>
+                            <label htmlFor="turn-secret-input" className="block font-medium text-ink">
+                              {dt.local.turnSecretLabel}
+                            </label>
+                            <input
+                              id="turn-secret-input"
+                              type="password"
+                              value={activeTurnDraft.secret}
+                              onChange={(e) => updateActiveTurnDraft({ secret: e.target.value })}
+                              disabled={!canStart}
+                              className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                            />
+                          </div>
+                        )}
                       </div>
-                    </div>
-                    <div>
-                      <label htmlFor="turn-secret-input" className="block font-medium text-ink">
-                        {dt.local.turnSecretLabel}
-                      </label>
-                      <input
-                        id="turn-secret-input"
-                        type="password"
-                        value={turnSecret}
-                        onChange={(e) => setTurnSecret(e.target.value)}
-                        disabled={!canStart}
-                        className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                      />
-                    </div>
+                    )}
                   </div>
                 )}
               </div>

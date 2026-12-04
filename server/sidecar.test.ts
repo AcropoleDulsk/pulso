@@ -394,4 +394,130 @@ describe('server/sidecar', () => {
     expect(JSON.stringify(tunnelErr)).toContain('[REDACTED_IP]');
     expect(stderrChunks.join('')).toContain('Warning:');
   });
+
+  it('rejects turnConfig in Tor mode via options or stdin JSON without leaking secrets', async () => {
+    const tempRoot = makeTempDir('pulso-sidecar-tor-reject-');
+    const staticDir = join(tempRoot, 'dist');
+    mkdirSync(staticDir, { recursive: true });
+    writeFileSync(join(staticDir, 'index.html'), '<html><body>PULSO</body></html>', 'utf8');
+
+    await expect(
+      startSidecar({
+        mode: 'tor',
+        port: 0,
+        staticDir,
+        turnConfig: { turnUrls: ['turn:turn.example.org:3478'] },
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        createTorController: (opts) => new FakeTorController(opts),
+      }),
+    ).rejects.toThrow(/TURN configuration is not permitted in Tor mode/i);
+
+    const stdin = new PassThrough();
+    const stdout = new PassThrough();
+    const stderr = new PassThrough();
+    const stdoutChunks: string[] = [];
+    const stderrChunks: string[] = [];
+    stdout.on('data', (chunk) => stdoutChunks.push(chunk.toString('utf8')));
+    stderr.on('data', (chunk) => stderrChunks.push(chunk.toString('utf8')));
+
+    stdin.write(
+      JSON.stringify({
+        turnConfig: {
+          turnUrls: ['turn:turn.example.org:3478'],
+          turnCredential: 'super-secret-turn-token',
+        },
+      }) + '\n',
+    );
+
+    await expect(
+      startSidecar({
+        mode: 'tor',
+        port: 0,
+        staticDir,
+        stdinConfig: true,
+        stdin,
+        stdout,
+        stderr,
+        createTorController: (opts) => new FakeTorController(opts),
+      }),
+    ).rejects.toThrow(/TURN configuration is not permitted in Tor mode/i);
+
+    expect(stdoutChunks.join('') + stderrChunks.join('')).not.toContain('super-secret-turn-token');
+  });
+
+  it('never reads host TURN_* env vars or exposes turnConfigured/iceServers in Tor mode', async () => {
+    const tempRoot = makeTempDir('pulso-sidecar-tor-env-');
+    const staticDir = join(tempRoot, 'dist');
+    const dataDir = join(tempRoot, 'ephemeral-tor');
+    mkdirSync(staticDir, { recursive: true });
+    writeFileSync(join(staticDir, 'index.html'), '<html><body>PULSO</body></html>', 'utf8');
+
+    const prevTurnUrls = process.env.TURN_URLS;
+    const prevTurnSecret = process.env.TURN_SECRET;
+    process.env.TURN_URLS = 'turn:host-env.example.org:3478';
+    process.env.TURN_SECRET = 'host-env-secret';
+
+    try {
+      const handle = await startSidecar({
+        mode: 'tor',
+        port: 0,
+        staticDir,
+        torDataDir: dataDir,
+        waitForReady: true,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        env: {
+          TURN_URLS: 'turn:host-env.example.org:3478',
+          TURN_SECRET: 'host-env-secret',
+        },
+        createTorController: (opts) => new FakeTorController(opts),
+      });
+      cleanups.push(() => handle.stop());
+
+      const runtimeRes = await handle.app.inject({ method: 'GET', url: '/api/runtime' });
+      expect(runtimeRes.statusCode).toBe(200);
+      expect(runtimeRes.json()).toEqual({
+        runtimeMode: 'tor',
+        torStatus: 'ready',
+        onionAddress: `http://${'f'.repeat(56)}.onion`,
+      });
+      expect(runtimeRes.json().turnConfigured).toBeUndefined();
+
+      const ws = await handle.app.injectWS('/ws');
+      cleanups.push(() => {
+        if (ws.readyState === 0 || ws.readyState === 1) ws.close();
+      });
+      const joinAuthKey = await deriveJoinAuthKey(SIDECAR_TEST_SECRET, 'T7R4-M2N9');
+      const joinedP = nextServerMessage(ws);
+      ws.send(
+        JSON.stringify({
+          type: 'create_room',
+          version: WS_PROTOCOL_VERSION,
+          roomCode: 'T7R4-M2N9',
+          displayName: 'Host',
+          mode: 'tor',
+          joinAuthKey,
+        }),
+      );
+      const joined = await joinedP;
+      expect(joined.type).toBe('room_joined');
+      if (joined.type === 'room_joined') {
+        expect(joined.iceServers).toBeUndefined();
+      }
+    } finally {
+      if (prevTurnUrls === undefined) {
+        delete process.env.TURN_URLS;
+      } else {
+        process.env.TURN_URLS = prevTurnUrls;
+      }
+      if (prevTurnSecret === undefined) {
+        delete process.env.TURN_SECRET;
+      } else {
+        process.env.TURN_SECRET = prevTurnSecret;
+      }
+    }
+  });
 });
