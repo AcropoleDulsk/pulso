@@ -36,10 +36,16 @@ function createObservedWsClient(wsUrl: string) {
           ws.close(code, reason);
         },
         addEventListener(type: string, listener: (event: never) => void) {
-          ws.addEventListener(type, listener);
+          ws.addEventListener(
+            type as Parameters<WebSocket['addEventListener']>[0],
+            listener as Parameters<WebSocket['addEventListener']>[1],
+          );
         },
         removeEventListener(type: string, listener: (event: never) => void) {
-          ws.removeEventListener(type, listener);
+          ws.removeEventListener(
+            type as Parameters<WebSocket['removeEventListener']>[0],
+            listener as Parameters<WebSocket['removeEventListener']>[1],
+          );
         },
       } as WebSocketLike;
     },

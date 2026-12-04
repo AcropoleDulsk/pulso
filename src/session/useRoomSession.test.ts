@@ -826,4 +826,43 @@ describe('useRoomSession v2 (P256-MLKEM1024, SAS Hard Gate, RAM hygiene, 30s re-
     });
     expect(sentEnvelopes).toHaveLength(0);
   });
+
+  it('logs a structured non-secret reason in DEV when mitm_blocked is triggered', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const hub = new InMemoryTransportHub();
+    const hostHook = renderHook(() => useRoomSession({ transport: hub.createTransport() }));
+
+    await act(async () => {
+      await hostHook.result.current.createRoom('Ana', 'normal');
+    });
+    await waitFor(() => {
+      expect(hostHook.result.current.inviteUrl).toContain('#k=');
+    });
+    const inviteUrl = hostHook.result.current.inviteUrl!;
+    const secretFragment = inviteUrl.split('#k=')[1] ?? '';
+
+    const guestHook = renderHook(() =>
+      useRoomSession({ transport: hub.createTransport(), initialUrl: inviteUrl }),
+    );
+    await waitFor(() => {
+      expect(hostHook.result.current.e2eeState).toBe('awaiting_sas');
+    });
+
+    await act(async () => {
+      await hostHook.result.current.rejectSas();
+    });
+
+    await waitFor(() => {
+      expect(hostHook.result.current.e2eeState).toBe('mitm_blocked');
+      expect(guestHook.result.current.e2eeState).toBe('mitm_blocked');
+    });
+
+    expect(warnSpy).toHaveBeenCalledWith('[pulso:e2ee] mitm_blocked:', 'local_sas_rejected');
+    expect(warnSpy).toHaveBeenCalledWith('[pulso:e2ee] mitm_blocked:', 'peer_sas_rejected');
+    for (const call of warnSpy.mock.calls) {
+      expect(call.join(' ')).not.toContain(secretFragment);
+    }
+
+    warnSpy.mockRestore();
+  });
 });

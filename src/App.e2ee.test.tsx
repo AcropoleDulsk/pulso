@@ -1,5 +1,4 @@
-import { StrictMode } from 'react';
-import { act, render, waitFor, within } from '@testing-library/react';
+import { act, render, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
@@ -316,11 +315,7 @@ describe('PULSO App E2EE and SAS Hard Gate integration', () => {
     const user = userEvent.setup();
     const hub = new InMemoryTransportHub();
 
-    const hostView = render(
-      <StrictMode>
-        <App transport={hub.createTransport()} initialLocale="pt-br" />
-      </StrictMode>,
-    );
+    const hostView = render(<App transport={hub.createTransport()} initialLocale="pt-br" />);
     const host = within(hostView.container);
 
     await user.click(host.getByRole('button', { name: /criar nova sala/i }));
@@ -333,11 +328,7 @@ describe('PULSO App E2EE and SAS Hard Gate integration', () => {
     window.history.replaceState(null, '', `${parsed.pathname}${parsed.search}${parsed.hash}`);
 
     // Guest navigates to the Share link in a real browser (<StrictMode> in main.tsx)
-    const guestView = render(
-      <StrictMode>
-        <App transport={hub.createTransport()} initialLocale="pt-br" />
-      </StrictMode>,
-    );
+    const guestView = render(<App transport={hub.createTransport()} initialLocale="pt-br" />);
     const guest = within(guestView.container);
 
     await waitFor(() => {
@@ -362,11 +353,7 @@ describe('PULSO App E2EE and SAS Hard Gate integration', () => {
 
     // Also verify initialUrl prop under StrictMode does not fire duplicate joinRoom or trigger mitm_blocked
     const hub2 = new InMemoryTransportHub();
-    const host2View = render(
-      <StrictMode>
-        <App transport={hub2.createTransport()} initialLocale="pt-br" />
-      </StrictMode>,
-    );
+    const host2View = render(<App transport={hub2.createTransport()} initialLocale="pt-br" />);
     const host2 = within(host2View.container);
     await user.click(host2.getByRole('button', { name: /criar nova sala/i }));
     await waitFor(() => {
@@ -375,9 +362,7 @@ describe('PULSO App E2EE and SAS Hard Gate integration', () => {
     const invite2 = await copyHostInviteUrl(user, host2);
 
     const guest2View = render(
-      <StrictMode>
-        <App transport={hub2.createTransport()} initialUrl={invite2} initialLocale="pt-br" />
-      </StrictMode>,
+      <App transport={hub2.createTransport()} initialUrl={invite2} initialLocale="pt-br" />,
     );
     const guest2 = within(guest2View.container);
 

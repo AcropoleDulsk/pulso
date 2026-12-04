@@ -769,7 +769,7 @@ describe('ensureDarwinBinarySigned', () => {
   });
 
   it('attempts ad-hoc signing when verification throws on darwin', () => {
-    const mockExec = vi.fn().mockImplementation((cmd, args) => {
+    const mockExec = vi.fn().mockImplementation((_cmd, args) => {
       if (args[0] === '-v') {
         throw new Error('code object is not signed at all');
       }
@@ -1212,7 +1212,7 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
       startupTimeoutMs: 5000,
       controlFilePollIntervalMs: 10,
       stopTimeoutMs: 200,
-      spawnFn,
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
       connectFn: () => clientStream,
       execFileSyncFn: execFileSyncFn as unknown as typeof import('node:child_process').execFileSync,
     });
@@ -1327,7 +1327,7 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
       platform: 'linux',
       startupTimeoutMs: 2000,
       controlFilePollIntervalMs: 5,
-      spawnFn,
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
     });
 
     let caughtError!: Error;
@@ -1402,7 +1402,7 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
       platform: 'linux',
       controlFilePollIntervalMs: 1000,
       stopTimeoutMs: 50,
-      spawnFn,
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
     });
 
     expect(bridgeController.startupTimeoutMs).toBe(180_000);
@@ -1473,7 +1473,7 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
       stallTimeoutMs: 60,
       controlFilePollIntervalMs: 10,
       stopTimeoutMs: 200,
-      spawnFn,
+      spawnFn: spawnFn as unknown as typeof import('node:child_process').spawn,
       connectFn: () => clientStream,
     });
 
@@ -1586,7 +1586,10 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
       startupTimeoutMs: 180_000,
       controlFilePollIntervalMs: 10,
       stopTimeoutMs: 50,
-      spawnFn: createMockSpawnWithTorrcCapture(cookie, 49903),
+      spawnFn: createMockSpawnWithTorrcCapture(
+        cookie,
+        49903,
+      ) as unknown as typeof import('node:child_process').spawn,
       connectFn: () => clientStream,
     });
     expect(controller.stallTimeoutMs).toBe(120_000);

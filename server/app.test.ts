@@ -1,10 +1,11 @@
 // @vitest-environment node
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { computeJoinProof, deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
-import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
+import { WS_PROTOCOL_VERSION, type RuntimeInfo, type ServerWsMessage } from '../shared/protocol';
 import {
   createServer,
   isAllowedWsOrigin,
@@ -15,6 +16,8 @@ import {
 import { ManualClock } from './clock';
 
 const APP_TEST_SECRET = encodeBase64Url(new Uint8Array(32).fill(0x21));
+
+const mockSocket = (remoteAddress: string): Socket => ({ remoteAddress }) as unknown as Socket;
 
 function nextWsMessage(ws: { once: (event: string, cb: (data: Buffer) => void) => void }): Promise<ServerWsMessage> {
   return new Promise((resolve) => {
@@ -88,10 +91,10 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
   });
 
   it('returns live runtime updates from getRuntimeInfo on GET /api/runtime without exposing extra fields', async () => {
-    let currentRuntime = {
-      runtimeMode: 'tor' as const,
-      torStatus: 'bootstrapping' as const,
-      onionAddress: undefined as string | undefined,
+    let currentRuntime: RuntimeInfo = {
+      runtimeMode: 'tor',
+      torStatus: 'bootstrapping',
+      onionAddress: undefined,
     };
 
     const app = await createServer({
@@ -280,16 +283,16 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     cleanups.push(() => app.close());
 
     // Open 3 unauthenticated sockets from 127.0.0.1 (exceeds normal wsConnectMax=2, allowed in Tor mode up to 3)
-    const ws1 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
-    const ws2 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
-    const ws3 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
+    const ws1 = await app.injectWS('/ws', { socket: mockSocket('127.0.0.1') });
+    const ws2 = await app.injectWS('/ws', { socket: mockSocket('127.0.0.1') });
+    const ws3 = await app.injectWS('/ws', { socket: mockSocket('127.0.0.1') });
     cleanups.push(() => ws1.close());
     cleanups.push(() => ws2.close());
     cleanups.push(() => ws3.close());
 
     // 4th simultaneous pre-auth socket exceeds torMaxPreAuthWs=3
     await expect(
-      app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } }),
+      app.injectWS('/ws', { socket: mockSocket('127.0.0.1') }),
     ).rejects.toThrow(/429/);
 
     // Authenticating ws1 releases a Tor pre-auth slot
@@ -307,7 +310,7 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     );
     expect((await joinedP).type).toBe('room_joined');
 
-    const ws4 = await app.injectWS('/ws', { socket: { remoteAddress: '127.0.0.1' } });
+    const ws4 = await app.injectWS('/ws', { socket: mockSocket('127.0.0.1') });
     cleanups.push(() => ws4.close());
     expect(ws4.readyState).toBe(1);
   });
@@ -460,20 +463,20 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     cleanups.push(() => tunnelApp.close());
 
     const hostWs = await tunnelApp.injectWS('/ws', {
-      socket: { remoteAddress: '127.0.0.1' },
+      socket: mockSocket('127.0.0.1'),
       headers: { 'cf-connecting-ip': '203.0.113.10' },
     });
     cleanups.push(() => hostWs.close());
 
     await expect(
       tunnelApp.injectWS('/ws', {
-        socket: { remoteAddress: '127.0.0.1' },
+        socket: mockSocket('127.0.0.1'),
         headers: { 'cf-connecting-ip': '203.0.113.10' },
       }),
     ).rejects.toThrow(/429/);
 
     const guestWs = await tunnelApp.injectWS('/ws', {
-      socket: { remoteAddress: '127.0.0.1' },
+      socket: mockSocket('127.0.0.1'),
       headers: { 'cf-connecting-ip': '198.51.100.20' },
     });
     cleanups.push(() => guestWs.close());
@@ -488,14 +491,14 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     cleanups.push(() => directApp.close());
 
     const directWs1 = await directApp.injectWS('/ws', {
-      socket: { remoteAddress: '127.0.0.1' },
+      socket: mockSocket('127.0.0.1'),
       headers: { 'cf-connecting-ip': '203.0.113.10' },
     });
     cleanups.push(() => directWs1.close());
 
     await expect(
       directApp.injectWS('/ws', {
-        socket: { remoteAddress: '127.0.0.1' },
+        socket: mockSocket('127.0.0.1'),
         headers: { 'cf-connecting-ip': '198.51.100.20' },
       }),
     ).rejects.toThrow(/429/);
@@ -509,20 +512,20 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     cleanups.push(() => proxyApp.close());
 
     const proxiedHostWs = await proxyApp.injectWS('/ws', {
-      socket: { remoteAddress: '10.0.0.2' },
+      socket: mockSocket('10.0.0.2'),
       headers: { 'x-forwarded-for': '203.0.113.50' },
     });
     cleanups.push(() => proxiedHostWs.close());
 
     await expect(
       proxyApp.injectWS('/ws', {
-        socket: { remoteAddress: '10.0.0.2' },
+        socket: mockSocket('10.0.0.2'),
         headers: { 'x-forwarded-for': '203.0.113.50' },
       }),
     ).rejects.toThrow(/429/);
 
     const proxiedGuestWs = await proxyApp.injectWS('/ws', {
-      socket: { remoteAddress: '10.0.0.2' },
+      socket: mockSocket('10.0.0.2'),
       headers: { 'x-forwarded-for': '198.51.100.60' },
     });
     cleanups.push(() => proxiedGuestWs.close());
@@ -539,7 +542,7 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     cleanups.push(() => oneHopApp.close());
 
     const ws1 = await oneHopApp.injectWS('/ws', {
-      socket: { remoteAddress: '10.0.0.2' },
+      socket: mockSocket('10.0.0.2'),
       headers: { 'x-forwarded-for': '192.0.2.99, 203.0.113.50' },
     });
     cleanups.push(() => ws1.close());
@@ -548,14 +551,14 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     // Same immediate client IP (203.0.113.50) with different spoofed left-most IP must hit rate-limit
     await expect(
       oneHopApp.injectWS('/ws', {
-        socket: { remoteAddress: '10.0.0.2' },
+        socket: mockSocket('10.0.0.2'),
         headers: { 'x-forwarded-for': '192.0.2.100, 203.0.113.50' },
       }),
     ).rejects.toThrow(/429/);
 
     // Different immediate client IP behind 1 proxy hop succeeds
     const ws2 = await oneHopApp.injectWS('/ws', {
-      socket: { remoteAddress: '10.0.0.2' },
+      socket: mockSocket('10.0.0.2'),
       headers: { 'x-forwarded-for': '198.51.100.60' },
     });
     cleanups.push(() => ws2.close());
@@ -570,7 +573,7 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     cleanups.push(() => twoHopApp.close());
 
     const twoHopWs1 = await twoHopApp.injectWS('/ws', {
-      socket: { remoteAddress: '10.0.0.2' },
+      socket: mockSocket('10.0.0.2'),
       headers: { 'x-forwarded-for': '198.51.100.70, 10.0.0.3' },
     });
     cleanups.push(() => twoHopWs1.close());
@@ -578,13 +581,13 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
 
     await expect(
       twoHopApp.injectWS('/ws', {
-        socket: { remoteAddress: '10.0.0.2' },
+        socket: mockSocket('10.0.0.2'),
         headers: { 'x-forwarded-for': '198.51.100.70, 10.0.0.4' },
       }),
     ).rejects.toThrow(/429/);
 
     const twoHopWs2 = await twoHopApp.injectWS('/ws', {
-      socket: { remoteAddress: '10.0.0.2' },
+      socket: mockSocket('10.0.0.2'),
       headers: { 'x-forwarded-for': '198.51.100.71, 10.0.0.3' },
     });
     cleanups.push(() => twoHopWs2.close());

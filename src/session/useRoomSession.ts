@@ -53,6 +53,20 @@ export type E2eeState =
   | 'verified'
   | 'mitm_blocked';
 
+export type MitmBlockReason =
+  | 'key_confirm_failed'
+  | 'unsupported_suite'
+  | 'handshake_failed'
+  | 'rekey_init_failed'
+  | 'missing_session_secret'
+  | 'session_init_failed'
+  | 'reconnect_continuity_broken'
+  | 'peer_sas_rejected'
+  | 'rekey_unauthorized'
+  | 'rekey_failed'
+  | 'counter_exhausted'
+  | 'local_sas_rejected';
+
 function generateSecretKeyBytes(): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(INVITE_SECRET_BYTES);
   crypto.getRandomValues(bytes);
@@ -323,12 +337,18 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     [clearPendingAutoJoin, clearSecretKeyBytes, clearTypingTimers, resetCryptoState],
   );
 
-  const triggerMitmBlocked = useCallback(() => {
-    clearBrowserRoomUrl();
-    wipeVolatileState('error', null, null);
-    setE2eeStateSynced('mitm_blocked');
-    void transport.leaveRoom();
-  }, [setE2eeStateSynced, transport, wipeVolatileState]);
+  const triggerMitmBlocked = useCallback(
+    (reason: MitmBlockReason) => {
+      if (import.meta.env.DEV) {
+        console.warn('[pulso:e2ee] mitm_blocked:', reason);
+      }
+      clearBrowserRoomUrl();
+      wipeVolatileState('error', null, null);
+      setE2eeStateSynced('mitm_blocked');
+      void transport.leaveRoom();
+    },
+    [setE2eeStateSynced, transport, wipeVolatileState],
+  );
 
   const buildHostInviteUrl = useCallback(
     (code: string, mode: RoomMode, onion: string | null): string | null => {
@@ -421,7 +441,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
         }
       } catch {
         if (sessionGenRef.current === gen && e2eeRef.current === session) {
-          triggerMitmBlocked();
+          triggerMitmBlocked('key_confirm_failed');
         }
       }
     };
@@ -445,7 +465,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     ) => {
       if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
       if (peerKey.suite !== E2EE_SUITE_V2) {
-        triggerMitmBlocked();
+        triggerMitmBlocked('unsupported_suite');
         return;
       }
 
@@ -482,7 +502,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
         await flushPendingKeyConfirm(session, gen, 0);
       } catch {
         if (sessionGenRef.current === gen && e2eeRef.current === session) {
-          triggerMitmBlocked();
+          triggerMitmBlocked('handshake_failed');
         }
       }
     };
@@ -511,7 +531,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           });
         } catch {
           if (sessionGenRef.current === gen && e2eeRef.current === session) {
-            triggerMitmBlocked();
+            triggerMitmBlocked('rekey_init_failed');
           }
         }
       });
@@ -526,7 +546,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       resetCryptoState();
       const secretBytes = secretKeyBytesRef.current;
       if (!roomSessionId || !secretBytes) {
-        triggerMitmBlocked();
+        triggerMitmBlocked('missing_session_secret');
         return;
       }
 
@@ -566,7 +586,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           }
         } catch {
           if (sessionGenRef.current === gen && e2eeRef.current === session) {
-            triggerMitmBlocked();
+            triggerMitmBlocked('session_init_failed');
           }
         }
       });
@@ -598,7 +618,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           setMessages([]);
           startE2eeSession(params.code, params.roomSessionId, params.local, params.peer);
         } else {
-          triggerMitmBlocked();
+          triggerMitmBlocked('reconnect_continuity_broken');
         }
         return;
       }
@@ -819,7 +839,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
                 if (!verifiedReject) return;
               }
               if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
-              triggerMitmBlocked();
+              triggerMitmBlocked('peer_sas_rejected');
             } finally {
               sasRejectInFlightRef.current = false;
             }
@@ -839,7 +859,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
               !session.isSasVerified() ||
               (peerParticipantIdRef.current && event.senderId !== peerParticipantIdRef.current)
             ) {
-              triggerMitmBlocked();
+              triggerMitmBlocked('rekey_unauthorized');
               return;
             }
             try {
@@ -888,7 +908,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
               }
             } catch {
               if (sessionGenRef.current === gen && e2eeRef.current === session) {
-                triggerMitmBlocked();
+                triggerMitmBlocked('rekey_failed');
               }
             }
           });
@@ -1388,7 +1408,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           // Fall through to fail-closed
         }
       }
-      triggerMitmBlocked();
+      triggerMitmBlocked('counter_exhausted');
     },
     [transport, triggerMitmBlocked],
   );
@@ -1545,7 +1565,7 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
       const macTag = session ? await session.rejectLocalSas() : undefined;
       await transport.sendSasReject?.(macTag ? { macTag } : undefined);
-      triggerMitmBlocked();
+      triggerMitmBlocked('local_sas_rejected');
     });
 
     cryptoChainRef.current = task.catch(() => {});
