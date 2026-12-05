@@ -222,6 +222,13 @@ export const en: TranslationDictionary = {
     transparencyNotice: (provider) =>
       `Active reverse tunnel via ${provider}: this network intermediary can observe network metadata and IP addresses, while Ephemeral Messages remain end-to-end encrypted.`,
   },
+  turn: {
+    badge: (provider) => (provider ? `External TURN · ${provider}` : 'External TURN'),
+    transparencyNotice: (provider) =>
+      provider
+        ? `External TURN active (${provider}) in this Normal Mode Room: Video Call audio and video between Host and Guest remain end-to-end encrypted, while the TURN relay operator observes IP addresses, timestamps, duration, and packet volume.`
+        : 'External TURN active in this Normal Mode Room: Video Call audio and video between Host and Guest remain end-to-end encrypted, while the TURN relay operator observes IP addresses, timestamps, duration, and packet volume.',
+  },
   privacy: {
     settingsTitle: 'Privacy & anti-capture',
     antiPrintscreenToggle: 'Blur messages when window loses focus',

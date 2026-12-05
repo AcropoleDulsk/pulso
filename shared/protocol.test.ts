@@ -79,6 +79,85 @@ describe('shared/onionAddress & sanitizeRuntimeInfo', () => {
     expect(normalizeOnionAddress('http://short.onion')).toBeNull();
     expect(normalizeOnionAddress(VALID_ONION)).toBe(VALID_ONION);
   });
+
+  it('preserves valid neutral turnProvider only in normal mode when turnConfigured is true and strips untrusted/secret fields', () => {
+    for (const provider of ['cloudflare', 'metered', 'expressturn'] as const) {
+      expect(
+        sanitizeRuntimeInfo({
+          runtimeMode: 'normal',
+          turnConfigured: true,
+          turnProvider: provider,
+          turnUrls: ['turn:user:pass@turn.cloudflare.com:3478'],
+          TURN_URLS: 'turn:turn.cloudflare.com:3478',
+          username: 'u',
+          turnUsername: 'tu',
+          credential: 'c',
+          turnCredential: 'tc',
+          TURN_SECRET: 'sec',
+          turnSecret: 'ts',
+          cloudflareTurnKeyId: 'kid',
+          cloudflareApiToken: 'tok',
+          token: 't',
+          iceServers: [{ urls: 'turn:turn.cloudflare.com:3478', username: 'u', credential: 'c' }],
+        }),
+      ).toEqual({
+        runtimeMode: 'normal',
+        turnConfigured: true,
+        turnProvider: provider,
+      });
+    }
+
+    // Strips turnProvider when turnConfigured is false or omitted
+    expect(
+      sanitizeRuntimeInfo({
+        runtimeMode: 'normal',
+        turnConfigured: false,
+        turnProvider: 'cloudflare',
+      }),
+    ).toEqual({
+      runtimeMode: 'normal',
+      turnConfigured: false,
+    });
+    expect(
+      sanitizeRuntimeInfo({
+        runtimeMode: 'normal',
+        turnProvider: 'cloudflare',
+      }),
+    ).toEqual({
+      runtimeMode: 'normal',
+    });
+
+    // Strips untrusted or URL-like turnProvider values
+    for (const untrusted of [
+      'turn:user:pass@turn.cloudflare.com:3478',
+      'coturn.internal',
+      'https://evil.example',
+    ]) {
+      expect(
+        sanitizeRuntimeInfo({
+          runtimeMode: 'normal',
+          turnConfigured: true,
+          turnProvider: untrusted,
+        }),
+      ).toEqual({
+        runtimeMode: 'normal',
+        turnConfigured: true,
+      });
+    }
+
+    // Strips both turnConfigured and turnProvider in Tor mode
+    expect(
+      sanitizeRuntimeInfo({
+        runtimeMode: 'tor',
+        torStatus: 'ready',
+        turnConfigured: true,
+        turnProvider: 'cloudflare',
+      }),
+    ).toEqual({
+      runtimeMode: 'tor',
+      torStatus: 'ready',
+    });
+  });
 });
 
 describe('shared/joinAuth', () => {

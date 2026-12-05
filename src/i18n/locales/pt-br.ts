@@ -222,6 +222,13 @@ export const ptBr: TranslationDictionary = {
     transparencyNotice: (provider) =>
       `Túnel reverso ativo via ${provider}: este intermediário de rede pode observar metadados e endereços IP, enquanto as Mensagens Efêmeras continuam cifradas ponta a ponta.`,
   },
+  turn: {
+    badge: (provider) => (provider ? `TURN externo · ${provider}` : 'TURN externo'),
+    transparencyNotice: (provider) =>
+      provider
+        ? `TURN externo ativo (${provider}) nesta Sala no Modo Normal: áudio e vídeo da Chamada de Vídeo entre Anfitrião e Convidado permanecem cifrados de ponta a ponta, mas o operador do relay TURN observa endereços IP, horários, duração e volume de pacotes.`
+        : 'TURN externo ativo nesta Sala no Modo Normal: áudio e vídeo da Chamada de Vídeo entre Anfitrião e Convidado permanecem cifrados de ponta a ponta, mas o operador do relay TURN observa endereços IP, horários, duração e volume de pacotes.',
+  },
   privacy: {
     settingsTitle: 'Privacidade e anti-captura',
     antiPrintscreenToggle: 'Ocultar mensagens efêmeras ao perder foco da janela',

@@ -11,7 +11,7 @@ import type {
 } from '../domain/types';
 import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useModalA11y } from '../hooks/useModalA11y';
-import { useI18n } from '../i18n';
+import { formatTurnProviderLabel, useI18n } from '../i18n';
 import type { MediaErrorCode } from '../media/MediaPort';
 import {
   DEFAULT_INACTIVITY_DURATION_MS,
@@ -101,6 +101,12 @@ export function RoomScreen({
     runtimeInfo?.tunnelProvider === 'cloudflare' || !runtimeInfo?.tunnelProvider
       ? 'Cloudflare'
       : runtimeInfo.tunnelProvider;
+  const isExternalTurnActive =
+    !isTorMode && runtimeInfo?.runtimeMode !== 'tor' && runtimeInfo?.turnConfigured === true;
+  const turnProvider = isExternalTurnActive ? runtimeInfo?.turnProvider : undefined;
+  const turnProviderLabel = formatTurnProviderLabel(turnProvider);
+  const turnBadgeLabel = t.turn.badge(turnProviderLabel);
+  const turnNoticeLabel = t.turn.transparencyNotice(turnProviderLabel);
   const compactCopy = useCopyFeedback();
   const linkCopy = useCopyFeedback();
   const onionCopy = useCopyFeedback();
@@ -275,6 +281,8 @@ export function RoomScreen({
           roomMode={roomMode}
           tunnelActive={isTunnelActive}
           tunnelProvider={runtimeInfo?.tunnelProvider}
+          turnConfigured={isExternalTurnActive}
+          turnProvider={turnProvider}
           connectionStatus={connectionStatus}
           participants={participants}
           copiedLink={linkCopy.copied}
@@ -334,6 +342,19 @@ export function RoomScreen({
           >
             <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-600 dark:text-sky-300" aria-hidden="true" />
             <span>{t.tunnel.transparencyNotice(tunnelProviderLabel)}</span>
+          </div>
+        )}
+
+        {isExternalTurnActive && (
+          <div
+            role="note"
+            aria-label={turnBadgeLabel}
+            data-turn-transparency-notice="true"
+            data-turn-provider={turnProviderLabel ? turnProvider : undefined}
+            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-start gap-2 rounded-xl border border-amber-200/90 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 px-4 py-2 text-xs text-amber-950 dark:text-amber-100"
+          >
+            <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-300" aria-hidden="true" />
+            <span>{turnNoticeLabel}</span>
           </div>
         )}
 
@@ -672,6 +693,8 @@ export function RoomScreen({
           cameraEnabled={videoCall.snapshot.cameraEnabled}
           audioLevel={videoCall.snapshot.audioLevel}
           mediaE2eeSupported={videoCall.snapshot.mediaE2eeSupported}
+          turnConfigured={isExternalTurnActive}
+          turnProvider={turnProvider}
           onSelectCamera={(id) => void videoCall.selectCamera(id)}
           onSelectMicrophone={(id) => void videoCall.selectMicrophone(id)}
           onToggleMic={() => void videoCall.toggleMic()}

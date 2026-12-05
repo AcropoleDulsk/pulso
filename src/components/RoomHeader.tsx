@@ -9,6 +9,7 @@ import {
   Menu,
   Moon,
   MoreVertical,
+  Server,
   Settings,
   ShieldAlert,
   ShieldCheck,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { ConnectionStatus, Participant, RoomMode, RuntimeInfo } from '../domain/types';
 import { useDismissable } from '../hooks/useDismissable';
-import { LOCALE_OPTIONS, useI18n } from '../i18n';
+import { formatTurnProviderLabel, LOCALE_OPTIONS, useI18n } from '../i18n';
 import { resolveMediaE2eeBadgeState } from '../media/MediaPort';
 import {
   DEFAULT_INACTIVITY_DURATION_MS,
@@ -33,6 +34,8 @@ interface RoomHeaderProps {
   roomMode?: RoomMode;
   tunnelActive?: boolean;
   tunnelProvider?: RuntimeInfo['tunnelProvider'];
+  turnConfigured?: boolean;
+  turnProvider?: RuntimeInfo['turnProvider'];
   connectionStatus?: ConnectionStatus;
   participants: Participant[];
   copiedLink: boolean;
@@ -60,6 +63,8 @@ export function RoomHeader({
   roomMode = 'normal',
   tunnelActive = false,
   tunnelProvider,
+  turnConfigured = false,
+  turnProvider,
   connectionStatus,
   participants,
   copiedLink,
@@ -86,6 +91,12 @@ export function RoomHeader({
   const [menuOpen, setMenuOpen] = useState(false);
   const menuContainerRef = useRef<HTMLDivElement | null>(null);
   const isTorMode = roomMode === 'tor';
+  const showExternalTurnBadge = !isTorMode && turnConfigured;
+  const turnProviderLabel = showExternalTurnBadge
+    ? formatTurnProviderLabel(turnProvider)
+    : undefined;
+  const turnBadgeLabel = t.turn.badge(turnProviderLabel);
+  const turnNoticeLabel = t.turn.transparencyNotice(turnProviderLabel);
   const resolvedE2eeState: E2eeState = e2eeState ?? (e2eeReady ? 'verified' : 'waiting_peer');
   const isSasVerified = resolvedE2eeState === 'verified';
   const isVideoBlocked = isTorMode || !isSasVerified;
@@ -263,6 +274,17 @@ export function RoomHeader({
               >
                 <Globe className="h-3 w-3" aria-hidden="true" />
                 <span>{t.tunnel.badge(tunnelProvider === 'cloudflare' || !tunnelProvider ? 'Cloudflare' : tunnelProvider)}</span>
+              </span>
+            )}
+            {showExternalTurnBadge && (
+              <span
+                data-turn-active="true"
+                data-turn-provider={turnProviderLabel ? turnProvider : undefined}
+                title={turnNoticeLabel}
+                className="inline-flex items-center gap-1 rounded-full border border-amber-200 dark:border-amber-500/35 bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold leading-none text-amber-800 dark:text-amber-200"
+              >
+                <Server className="h-3 w-3" aria-hidden="true" />
+                <span>{turnBadgeLabel}</span>
               </span>
             )}
           </div>

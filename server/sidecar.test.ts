@@ -526,10 +526,17 @@ describe('server/sidecar', () => {
     );
 
     const runtimeRes = await handle.app.inject({ method: 'GET', url: '/api/runtime' });
-    expect(runtimeRes.json()).toMatchObject({
+    expect(runtimeRes.json()).toEqual({
       runtimeMode: 'normal',
+      tunnelActive: false,
       turnConfigured: true,
+      turnProvider: 'cloudflare',
     });
+    expect(runtimeRes.body).not.toContain('turn.cloudflare.com');
+    expect(runtimeRes.body).not.toContain('cf-key-id-999');
+    expect(runtimeRes.body).not.toContain('cf-super-secret-api-token');
+    expect(runtimeRes.body).not.toContain('cf-ephemeral-user');
+    expect(runtimeRes.body).not.toContain('cf-ephemeral-cred');
 
     const ws = await handle.app.injectWS('/ws');
     cleanups.push(() => {
@@ -565,6 +572,9 @@ describe('server/sidecar', () => {
     const allLogs = stdoutChunks.join('') + stderrChunks.join('');
     expect(allLogs).not.toContain('cf-key-id-999');
     expect(allLogs).not.toContain('cf-super-secret-api-token');
+    expect(allLogs).not.toContain('cf-ephemeral-user');
+    expect(allLogs).not.toContain('cf-ephemeral-cred');
+    expect(allLogs).not.toContain('turn.cloudflare.com');
   });
 
   it('emits structured error and rejects startup when Cloudflare TURN API fails without leaking secrets', async () => {
@@ -731,6 +741,7 @@ describe('server/sidecar', () => {
         onionAddress: `http://${'f'.repeat(56)}.onion`,
       });
       expect(runtimeRes.json().turnConfigured).toBeUndefined();
+      expect(runtimeRes.json().turnProvider).toBeUndefined();
 
       const ws = await handle.app.injectWS('/ws');
       cleanups.push(() => {

@@ -386,6 +386,101 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     });
   });
 
+  it('populates neutral turnProvider on GET /api/runtime in normal mode without leaking TURN URLs, usernames, or secrets', async () => {
+    const appCloudflare = await createServer({
+      iceServersProvider: () => [
+        { urls: ['stun:stun.l.google.com:19302'] },
+        {
+          urls: [
+            'turn:turn.cloudflare.com:3478?transport=udp',
+            'turns:turn.cloudflare.com:5349?transport=tcp',
+          ],
+          username: 'cf-sensitive-user',
+          credential: 'cf-sensitive-credential',
+        },
+      ],
+      runtimeInfo: { runtimeMode: 'normal' },
+    });
+    cleanups.push(() => appCloudflare.close());
+
+    const resCf = await appCloudflare.inject({ method: 'GET', url: '/api/runtime' });
+    expect(resCf.statusCode).toBe(200);
+    expect(resCf.json()).toEqual({
+      runtimeMode: 'normal',
+      turnConfigured: true,
+      turnProvider: 'cloudflare',
+    });
+    expect(resCf.body).not.toContain('turn.cloudflare.com');
+    expect(resCf.body).not.toContain('cf-sensitive-user');
+    expect(resCf.body).not.toContain('cf-sensitive-credential');
+
+    const appCustomTurn = await createServer({
+      iceServersProvider: () => [
+        {
+          urls: 'turn:coturn.example.org:3478',
+          username: 'coturn-user',
+          credential: 'coturn-secret',
+        },
+      ],
+      runtimeInfo: { runtimeMode: 'normal' },
+    });
+    cleanups.push(() => appCustomTurn.close());
+
+    const resCustom = await appCustomTurn.inject({ method: 'GET', url: '/api/runtime' });
+    expect(resCustom.statusCode).toBe(200);
+    expect(resCustom.json()).toEqual({
+      runtimeMode: 'normal',
+      turnConfigured: true,
+    });
+    expect(resCustom.body).not.toContain('coturn.example.org');
+    expect(resCustom.body).not.toContain('coturn-user');
+    expect(resCustom.body).not.toContain('coturn-secret');
+
+    const appStunOnly = await createServer({
+      iceServersProvider: () => [{ urls: ['stun:stun.l.google.com:19302'] }],
+      runtimeInfo: { runtimeMode: 'normal' },
+    });
+    cleanups.push(() => appStunOnly.close());
+
+    const resStun = await appStunOnly.inject({ method: 'GET', url: '/api/runtime' });
+    expect(resStun.statusCode).toBe(200);
+    expect(resStun.json()).toEqual({
+      runtimeMode: 'normal',
+      turnConfigured: false,
+    });
+
+    const appExplicitFalseCf = await createServer({
+      iceServersProvider: () => [{ urls: 'turn:turn.cloudflare.com:3478' }],
+      runtimeInfo: { runtimeMode: 'normal', turnConfigured: false },
+    });
+    cleanups.push(() => appExplicitFalseCf.close());
+
+    const resExplicitFalseCf = await appExplicitFalseCf.inject({ method: 'GET', url: '/api/runtime' });
+    expect(resExplicitFalseCf.statusCode).toBe(200);
+    expect(resExplicitFalseCf.json()).toEqual({
+      runtimeMode: 'normal',
+      turnConfigured: false,
+    });
+
+    const appTorLeakAttempt = await createServer({
+      iceServersProvider: () => [{ urls: 'turn:turn.cloudflare.com:3478' }],
+      runtimeInfo: {
+        runtimeMode: 'tor',
+        torStatus: 'ready',
+        turnConfigured: true,
+        turnProvider: 'cloudflare',
+      },
+    });
+    cleanups.push(() => appTorLeakAttempt.close());
+
+    const resTorLeak = await appTorLeakAttempt.inject({ method: 'GET', url: '/api/runtime' });
+    expect(resTorLeak.statusCode).toBe(200);
+    expect(resTorLeak.json()).toEqual({
+      runtimeMode: 'tor',
+      torStatus: 'ready',
+    });
+  });
+
   it('resolves TRUST_PROXY from env and enforces loopback-only cf-connecting-ip origin isolation without leaking trust outside tunnel mode', async () => {
     expect(resolveTrustProxy({})).toBe(false);
     expect(resolveTrustProxy({ TRUST_PROXY: 'false' })).toBe(false);

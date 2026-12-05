@@ -13,7 +13,7 @@ import {
   type RuntimeInfo,
 } from '../shared/protocol';
 import { systemClock, type Clock, type TimerHandle } from './clock';
-import { buildIceServers, hasTurnConfigured } from './iceConfig';
+import { buildIceServers, detectTurnProvider, hasTurnConfigured } from './iceConfig';
 import { RoomStore, type ClientSession } from './roomStore';
 import {
   DEFAULT_MAX_PREAUTH_FAILURES,
@@ -429,10 +429,25 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
 
   app.get('/api/runtime', async () => {
     const runtime = sanitizeRuntimeInfo(resolveRuntimeInfo());
-    if (runtime.runtimeMode === 'normal' && runtime.turnConfigured === undefined) {
-      runtime.turnConfigured = hasTurnConfigured(iceServersProvider());
+    if (runtime.runtimeMode === 'normal') {
+      const needsIceInspection =
+        runtime.turnConfigured === undefined ||
+        (runtime.turnConfigured === true && runtime.turnProvider === undefined);
+      const iceServers = needsIceInspection ? iceServersProvider() : null;
+      if (runtime.turnConfigured === undefined && iceServers) {
+        runtime.turnConfigured = hasTurnConfigured(iceServers);
+      }
+      if (runtime.turnConfigured === true && runtime.turnProvider === undefined && iceServers) {
+        const detectedProvider = detectTurnProvider(iceServers);
+        if (detectedProvider) {
+          runtime.turnProvider = detectedProvider;
+        }
+      }
+      if (runtime.turnConfigured !== true) {
+        delete runtime.turnProvider;
+      }
     }
-    return runtime;
+    return sanitizeRuntimeInfo(runtime);
   });
 
   app.get(

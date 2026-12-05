@@ -73,6 +73,10 @@ export interface CallSignal {
   payload?: unknown;
 }
 
+export type TurnProvider = 'cloudflare' | 'metered' | 'expressturn';
+
+const TURN_PROVIDERS = new Set<TurnProvider>(['cloudflare', 'metered', 'expressturn']);
+
 export interface RuntimeInfo {
   runtimeMode: 'normal' | 'tor';
   onionAddress?: string;
@@ -81,6 +85,7 @@ export interface RuntimeInfo {
   tunnelActive?: boolean;
   tunnelProvider?: 'cloudflare';
   turnConfigured?: boolean;
+  turnProvider?: TurnProvider;
 }
 
 /**
@@ -140,6 +145,14 @@ export function sanitizeRuntimeInfo(info: unknown): RuntimeInfo {
   }
   if (sanitized.runtimeMode === 'normal' && typeof obj.turnConfigured === 'boolean') {
     sanitized.turnConfigured = obj.turnConfigured;
+  }
+  if (
+    sanitized.runtimeMode === 'normal' &&
+    sanitized.turnConfigured === true &&
+    typeof obj.turnProvider === 'string' &&
+    TURN_PROVIDERS.has(obj.turnProvider as TurnProvider)
+  ) {
+    sanitized.turnProvider = obj.turnProvider as TurnProvider;
   }
   return sanitized;
 }

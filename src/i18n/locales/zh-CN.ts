@@ -222,6 +222,13 @@ export const zhCN: TranslationDictionary = {
     transparencyNotice: (provider) =>
       `已通过 ${provider} 启用反向隧道：该网络中介可观察网络元数据和 IP 地址，但阅后即焚消息仍保持端到端加密。`,
   },
+  turn: {
+    badge: (provider) => (provider ? `外部 TURN · ${provider}` : '外部 TURN'),
+    transparencyNotice: (provider) =>
+      provider
+        ? `当前标准模式房间已启用外部 TURN（${provider}）：房主与访客之间的视频通话音视频仍保持端到端加密，但 TURN 中继运营方可观察 IP 地址、时间、时长与数据包流量。`
+        : '当前标准模式房间已启用外部 TURN：房主与访客之间的视频通话音视频仍保持端到端加密，但 TURN 中继运营方可观察 IP 地址、时间、时长与数据包流量。',
+  },
   privacy: {
     settingsTitle: '隐私与防截屏',
     antiPrintscreenToggle: '窗口失去焦点时模糊消息',

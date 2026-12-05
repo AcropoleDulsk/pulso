@@ -211,6 +211,10 @@ export interface TranslationDictionary {
     badge: (provider: string) => string;
     transparencyNotice: (provider: string) => string;
   };
+  turn: {
+    badge: (provider?: string) => string;
+    transparencyNotice: (provider?: string) => string;
+  };
   privacy: {
     settingsTitle: string;
     antiPrintscreenToggle: string;

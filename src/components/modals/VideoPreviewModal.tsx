@@ -1,7 +1,8 @@
 import { useRef } from 'react';
-import { Mic, MicOff, ShieldAlert, ShieldCheck, Video, VideoOff, X } from 'lucide-react';
+import { Info, Mic, MicOff, Server, ShieldAlert, ShieldCheck, Video, VideoOff, X } from 'lucide-react';
+import type { RuntimeInfo } from '../../domain/types';
 import { useModalA11y } from '../../hooks/useModalA11y';
-import { useI18n } from '../../i18n';
+import { formatTurnProviderLabel, useI18n } from '../../i18n';
 import type { MediaDeviceOption } from '../../media/MediaPort';
 import { getInitials } from '../../utils/formatters';
 import { MediaVideoElement } from '../video/MediaVideoElement';
@@ -18,6 +19,8 @@ interface VideoPreviewModalProps {
   cameraEnabled: boolean;
   audioLevel: number;
   mediaE2eeSupported?: boolean;
+  turnConfigured?: boolean;
+  turnProvider?: RuntimeInfo['turnProvider'];
   onSelectCamera: (deviceId: string) => void;
   onSelectMicrophone: (deviceId: string) => void;
   onToggleMic: () => void;
@@ -38,6 +41,8 @@ export function VideoPreviewModal({
   cameraEnabled,
   audioLevel,
   mediaE2eeSupported = true,
+  turnConfigured = false,
+  turnProvider,
   onSelectCamera,
   onSelectMicrophone,
   onToggleMic,
@@ -52,6 +57,9 @@ export function VideoPreviewModal({
   if (!open) return null;
 
   const normalizedLevel = micEnabled ? Math.max(0, Math.min(100, audioLevel)) : 0;
+  const turnProviderLabel = turnConfigured ? formatTurnProviderLabel(turnProvider) : undefined;
+  const turnBadgeLabel = t.turn.badge(turnProviderLabel);
+  const turnNoticeLabel = t.turn.transparencyNotice(turnProviderLabel);
 
   return (
     <div className="pulso-print-hide fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
@@ -232,6 +240,30 @@ export function VideoPreviewModal({
                 : t.videoCall.previewMediaE2eeBlocked}
             </span>
           </div>
+
+          {turnConfigured && (
+            <div
+              role="note"
+              aria-label={turnBadgeLabel}
+              data-turn-preview-notice="true"
+              data-turn-provider={turnProviderLabel ? turnProvider : undefined}
+              className="rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 px-3 py-2.5 text-xs text-amber-950 dark:text-amber-100 space-y-1.5"
+            >
+              <div className="flex items-center gap-1.5">
+                <span
+                  data-turn-preview-badge="true"
+                  className="inline-flex items-center gap-1 rounded-full border border-amber-300/80 dark:border-amber-500/40 bg-amber-100/80 dark:bg-amber-500/20 px-2 py-0.5 text-[11px] font-semibold leading-none text-amber-900 dark:text-amber-100"
+                >
+                  <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span>{turnBadgeLabel}</span>
+                </span>
+              </div>
+              <p className="flex items-start gap-2 leading-relaxed">
+                <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-300" aria-hidden="true" />
+                <span>{turnNoticeLabel}</span>
+              </p>
+            </div>
+          )}
         </div>
 
         <div className="flex items-center justify-end gap-2.5 px-5 py-4 border-t border-slate-200 dark:border-[#2E3248] bg-slate-50/70 dark:bg-[#181B2A]">

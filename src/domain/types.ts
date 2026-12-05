@@ -9,6 +9,7 @@ import type {
   RoomExpiryReason,
   RoomMode,
   RuntimeInfo,
+  TurnProvider,
   WireEncryptedEnvelope,
 } from '../../shared/protocol';
 
@@ -23,6 +24,7 @@ export type {
   RoomExpiryReason,
   RoomMode,
   RuntimeInfo,
+  TurnProvider,
   WireEncryptedEnvelope,
 };
 
