@@ -404,4 +404,123 @@ describe('mediaE2eeFrame', () => {
       await decryptMediaFrame(enc13, keys, new Map(), { ...baseContext, codec: 'vp9' }),
     ).toBeNull();
   });
+
+  it('matches byte-by-byte RBSP reference across all byteOffset alignments, SWAR boundaries, and 100KB frames', () => {
+    const refStuff = (input: Uint8Array, initialZeroCount = 0): Uint8Array => {
+      const out: number[] = [];
+      let zeros = Math.min(2, Math.max(0, initialZeroCount));
+      for (let i = 0; i < input.length; i++) {
+        const b = input[i];
+        if (zeros === 2 && b <= 0x03) {
+          out.push(0x03);
+          zeros = 0;
+        }
+        out.push(b);
+        zeros = b === 0x00 ? Math.min(2, zeros + 1) : 0;
+      }
+      return new Uint8Array(out);
+    };
+
+    const refUnstuff = (stuffed: Uint8Array, initialZeroCount = 0): Uint8Array | null => {
+      const out: number[] = [];
+      let zeros = Math.min(2, Math.max(0, initialZeroCount));
+      for (let i = 0; i < stuffed.length; i++) {
+        const b = stuffed[i];
+        if (zeros === 2) {
+          if (b === 0x03) {
+            if (i + 1 >= stuffed.length || stuffed[i + 1] > 0x03) {
+              return null;
+            }
+            zeros = 0;
+            continue;
+          }
+          if (b <= 0x02) {
+            return null;
+          }
+        }
+        out.push(b);
+        zeros = b === 0x00 ? Math.min(2, zeros + 1) : 0;
+      }
+      return new Uint8Array(out);
+    };
+
+    // Test every byteOffset % 4 alignment (0..3) and lengths 0..40 (covering unaligned prefix, 16B & 4B SWAR, tail)
+    const boundaryPositions = [0, 1, 2, 3, 14, 15, 16, 17, 30, 31, 32];
+    for (let align = 0; align < 4; align++) {
+      for (const len of [0, 1, 2, 3, 4, 7, 15, 16, 17, 19, 31, 32, 33, 39, 40]) {
+        const backing = new Uint8Array(align + len + 8);
+        const view = backing.subarray(align, align + len);
+        for (let i = 0; i < len; i++) {
+          view[i] = ((i * 73 + align * 19 + len) % 5 === 0) ? 0x00 : ((i * 29 + 4) & 0xff);
+        }
+        for (const pos of boundaryPositions) {
+          if (pos + 2 < len) {
+            view[pos] = 0x00;
+            view[pos + 1] = 0x00;
+            view[pos + 2] = (pos + align) & 0x03;
+          }
+        }
+        for (const initZeros of [0, 1, 2]) {
+          const expectedStuffed = refStuff(view, initZeros);
+          const actualStuffed = rbspStuff(view, initZeros);
+          expect(actualStuffed).toEqual(expectedStuffed);
+          expect(containsStartCode(actualStuffed)).toBe(false);
+
+          // Test unstuff at same alignment via subarray view
+          const stuffedBacking = new Uint8Array(align + actualStuffed.length + 4);
+          stuffedBacking.set(actualStuffed, align);
+          const stuffedView = stuffedBacking.subarray(align, align + actualStuffed.length);
+          expect(rbspUnstuff(stuffedView, initZeros)).toEqual(view);
+          expect(rbspUnstuff(stuffedView, initZeros)).toEqual(refUnstuff(stuffedView, initZeros));
+        }
+      }
+    }
+
+    // Adversarial all-zeros + dense-zeros + 100KB random-like payloads
+    const allZeros = new Uint8Array(128);
+    for (const initZeros of [0, 1, 2]) {
+      const stuffedZeros = rbspStuff(allZeros, initZeros);
+      expect(stuffedZeros).toEqual(refStuff(allZeros, initZeros));
+      expect(rbspUnstuff(stuffedZeros, initZeros)).toEqual(allZeros);
+    }
+
+    const large = makePatternBytes(100_000, 17);
+    large[0] = 0x00;
+    large[1] = 0x00;
+    large[2] = 0x01;
+    large[16_383] = 0x00;
+    large[16_384] = 0x00;
+    large[16_385] = 0x02;
+    large[99_997] = 0x00;
+    large[99_998] = 0x00;
+    large[99_999] = 0x03;
+    const stuffedLarge = rbspStuff(large, 0);
+    expect(stuffedLarge).toEqual(refStuff(large, 0));
+    expect(rbspUnstuff(stuffedLarge, 0)).toEqual(large);
+
+    // Fail-closed rejection across alignments & SWAR boundaries
+    for (const align of [0, 1, 2, 3]) {
+      for (const badPos of [0, 1, 3, 14, 15, 16, 17, 30, 31, 32]) {
+        const len = badPos + 6;
+        const backing = new Uint8Array(align + len);
+        const view = backing.subarray(align, align + len).fill(0x55);
+
+        // Unescaped 0x000001
+        view[badPos] = 0x00;
+        view[badPos + 1] = 0x00;
+        view[badPos + 2] = 0x01;
+        expect(rbspUnstuff(view, 0)).toBeNull();
+
+        // Invalid 0x000003 followed by 0x04
+        view[badPos + 2] = 0x03;
+        view[badPos + 3] = 0x04;
+        expect(rbspUnstuff(view, 0)).toBeNull();
+
+        // Trailing 0x000003 at end of buffer
+        const trailing = view.subarray(0, badPos + 3);
+        trailing[badPos + 2] = 0x03;
+        expect(rbspUnstuff(trailing, 0)).toBeNull();
+      }
+    }
+  });
 });

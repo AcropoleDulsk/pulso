@@ -35,7 +35,10 @@ jobs:
         run: npm run build
 
       - name: Run Vitest suite
-        run: npm test
+        run: npx vitest run --exclude src/media/mediaE2eePerformance.test.ts
+
+      - name: Run Media E2EE performance budget test (isolated)
+        run: npx vitest run src/media/mediaE2eePerformance.test.ts
 
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium

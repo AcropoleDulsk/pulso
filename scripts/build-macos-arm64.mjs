@@ -125,7 +125,8 @@ export function parseNodeSha256Sums(sumsText, filename) {
 /**
  * Returns true when the running Node.js binary was compiled with Single Executable Application support.
  */
-export function hasSeaSupport(configVars = process.config?.variables) {
+export function hasSeaSupport(...args) {
+  const configVars = args.length > 0 ? args[0] : process.config?.variables;
   return Boolean(configVars?.single_executable_application);
 }
 

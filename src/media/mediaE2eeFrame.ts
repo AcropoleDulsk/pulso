@@ -285,41 +285,129 @@ function countTrailingZeros(bytes: Uint8Array): number {
   return zeros;
 }
 
-function scanRbspStuff(
-  input: Uint8Array,
-  initialZeroCount: number,
-): { insertions: number; endZeros: number } {
-  let insertions = 0;
-  let zeros = Math.min(2, Math.max(0, initialZeroCount));
-  for (let i = 0; i < input.length; i++) {
-    const b = input[i];
-    if (zeros === 2 && b <= 0x03) {
-      insertions++;
-      zeros = 0;
-    }
-    zeros = b === 0x00 ? Math.min(2, zeros + 1) : 0;
-  }
-  return { insertions, endZeros: zeros };
+const SWAR_ONE_BYTES = 0x01010101;
+const SWAR_HIGH_BITS = 0x80808080 | 0;
+
+function clampRbspZeros(initialZeroCount: number): number {
+  return initialZeroCount > 2 ? 2 : initialZeroCount < 0 ? 0 : initialZeroCount;
 }
 
-function writeRbspStuffed(
+function scanRbspStuffOffsets(
   input: Uint8Array,
-  target: Uint8Array,
-  targetOffset: number,
   initialZeroCount: number,
-): { nextOffset: number; endZeros: number } {
-  let writePos = targetOffset;
-  let zeros = Math.min(2, Math.max(0, initialZeroCount));
-  for (let i = 0; i < input.length; i++) {
-    const b = input[i];
+): { offsets: number[]; endZeros: number } {
+  const len = input.length;
+  const offsets: number[] = [];
+  let zeros = clampRbspZeros(initialZeroCount);
+  let i = 0;
+
+  const alignOffset = (4 - (input.byteOffset & 3)) & 3;
+  const wordStart = alignOffset < len ? alignOffset : len;
+  while (i < wordStart) {
+    const b = input[i++];
     if (zeros === 2 && b <= 0x03) {
-      target[writePos++] = 0x03;
+      offsets.push(i - 1);
       zeros = 0;
     }
-    target[writePos++] = b;
-    zeros = b === 0x00 ? Math.min(2, zeros + 1) : 0;
+    zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
   }
-  return { nextOffset: writePos, endZeros: zeros };
+
+  const wordCount = (len - i) >>> 2;
+  if (wordCount > 0) {
+    const words = new Int32Array(input.buffer, input.byteOffset + i, wordCount);
+    let w = 0;
+    const limit4 = wordCount - 3;
+    while (w < limit4) {
+      const v0 = words[w];
+      const v1 = words[w + 1];
+      const v2 = words[w + 2];
+      const v3 = words[w + 3];
+      if (
+        zeros < 2 &&
+        ((((v0 - SWAR_ONE_BYTES) & ~v0) |
+          ((v1 - SWAR_ONE_BYTES) & ~v1) |
+          ((v2 - SWAR_ONE_BYTES) & ~v2) |
+          ((v3 - SWAR_ONE_BYTES) & ~v3)) &
+          SWAR_HIGH_BITS) === 0
+      ) {
+        zeros = 0;
+        w += 4;
+        continue;
+      }
+      const base = i + (w << 2);
+      for (let j = 0; j < 16; j++) {
+        const idx = base + j;
+        const b = input[idx];
+        if (zeros === 2 && b <= 0x03) {
+          offsets.push(idx);
+          zeros = 0;
+        }
+        zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
+      }
+      w += 4;
+    }
+    while (w < wordCount) {
+      const v = words[w];
+      if (zeros < 2 && ((v - SWAR_ONE_BYTES) & ~v & SWAR_HIGH_BITS) === 0) {
+        zeros = 0;
+        w++;
+        continue;
+      }
+      const base = i + (w << 2);
+      for (let j = 0; j < 4; j++) {
+        const idx = base + j;
+        const b = input[idx];
+        if (zeros === 2 && b <= 0x03) {
+          offsets.push(idx);
+          zeros = 0;
+        }
+        zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
+      }
+      w++;
+    }
+    i += wordCount << 2;
+  }
+
+  while (i < len) {
+    const b = input[i];
+    if (zeros === 2 && b <= 0x03) {
+      offsets.push(i);
+      zeros = 0;
+    }
+    zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
+    i++;
+  }
+
+  return { offsets, endZeros: zeros };
+}
+
+function writeRbspStuffedFromOffsets(
+  input: Uint8Array,
+  offsets: readonly number[],
+  target: Uint8Array,
+  targetOffset: number,
+): number {
+  if (offsets.length === 0) {
+    target.set(input, targetOffset);
+    return targetOffset + input.length;
+  }
+
+  let srcPos = 0;
+  let dstPos = targetOffset;
+  for (let k = 0; k < offsets.length; k++) {
+    const insertAt = offsets[k];
+    if (insertAt > srcPos) {
+      target.set(input.subarray(srcPos, insertAt), dstPos);
+      dstPos += insertAt - srcPos;
+    }
+    target[dstPos++] = 0x03;
+    srcPos = insertAt;
+  }
+  if (srcPos < input.length) {
+    target.set(input.subarray(srcPos), dstPos);
+    dstPos += input.length - srcPos;
+  }
+  return dstPos;
 }
 
 function buildStuffedH264Frame(
@@ -328,18 +416,23 @@ function buildStuffedH264Frame(
   trailer: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
   const initZeros = countTrailingZeros(header);
-  const cipherScan = scanRbspStuff(cipherAndTag, initZeros);
-  const trailerScan = scanRbspStuff(trailer, cipherScan.endZeros);
+  const cipherScan = scanRbspStuffOffsets(cipherAndTag, initZeros);
+  const trailerScan = scanRbspStuffOffsets(trailer, cipherScan.endZeros);
   const out = new Uint8Array(
     header.length +
       cipherAndTag.length +
       trailer.length +
-      cipherScan.insertions +
-      trailerScan.insertions,
+      cipherScan.offsets.length +
+      trailerScan.offsets.length,
   );
   out.set(header, 0);
-  const afterCipher = writeRbspStuffed(cipherAndTag, out, header.length, initZeros);
-  writeRbspStuffed(trailer, out, afterCipher.nextOffset, afterCipher.endZeros);
+  const nextOffset = writeRbspStuffedFromOffsets(
+    cipherAndTag,
+    cipherScan.offsets,
+    out,
+    header.length,
+  );
+  writeRbspStuffedFromOffsets(trailer, trailerScan.offsets, out, nextOffset);
   return out;
 }
 
@@ -348,13 +441,173 @@ function buildStuffedH264Frame(
  * Prevents accidental `0x000001` / `0x00000001` start-code collisions in ciphertext/tag/trailer.
  */
 export function rbspStuff(input: Uint8Array, initialZeroCount = 0): Uint8Array<ArrayBuffer> {
-  const { insertions } = scanRbspStuff(input, initialZeroCount);
-  if (insertions === 0) {
+  const { offsets } = scanRbspStuffOffsets(input, initialZeroCount);
+  if (offsets.length === 0) {
     return new Uint8Array(input);
   }
-  const out = new Uint8Array(input.length + insertions);
-  writeRbspStuffed(input, out, 0, initialZeroCount);
+  const out = new Uint8Array(input.length + offsets.length);
+  writeRbspStuffedFromOffsets(input, offsets, out, 0);
   return out;
+}
+
+function scanRbspUnstuffOffsets(stuffed: Uint8Array, initialZeroCount: number): number[] | null {
+  const len = stuffed.length;
+  const skipOffsets: number[] = [];
+  let zeros = clampRbspZeros(initialZeroCount);
+  let i = 0;
+
+  const alignOffset = (4 - (stuffed.byteOffset & 3)) & 3;
+  const wordStart = alignOffset < len ? alignOffset : len;
+  while (i < wordStart) {
+    const b = stuffed[i];
+    if (zeros === 2) {
+      if (b === 0x03) {
+        if (i + 1 >= len || stuffed[i + 1] > 0x03) {
+          return null;
+        }
+        skipOffsets.push(i);
+        zeros = 0;
+        i++;
+        continue;
+      }
+      if (b <= 0x02) {
+        return null;
+      }
+    }
+    zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
+    i++;
+  }
+
+  const wordCount = (len - i) >>> 2;
+  if (wordCount > 0) {
+    const words = new Int32Array(stuffed.buffer, stuffed.byteOffset + i, wordCount);
+    let w = 0;
+    const limit4 = wordCount - 3;
+    while (w < limit4) {
+      const v0 = words[w];
+      const v1 = words[w + 1];
+      const v2 = words[w + 2];
+      const v3 = words[w + 3];
+      if (
+        zeros < 2 &&
+        ((((v0 - SWAR_ONE_BYTES) & ~v0) |
+          ((v1 - SWAR_ONE_BYTES) & ~v1) |
+          ((v2 - SWAR_ONE_BYTES) & ~v2) |
+          ((v3 - SWAR_ONE_BYTES) & ~v3)) &
+          SWAR_HIGH_BITS) === 0
+      ) {
+        zeros = 0;
+        w += 4;
+        continue;
+      }
+      const base = i + (w << 2);
+      for (let j = 0; j < 16; j++) {
+        const idx = base + j;
+        const b = stuffed[idx];
+        if (zeros === 2) {
+          if (b === 0x03) {
+            if (idx + 1 >= len || stuffed[idx + 1] > 0x03) {
+              return null;
+            }
+            skipOffsets.push(idx);
+            zeros = 0;
+            continue;
+          }
+          if (b <= 0x02) {
+            return null;
+          }
+        }
+        zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
+      }
+      w += 4;
+    }
+    while (w < wordCount) {
+      const v = words[w];
+      if (zeros < 2 && ((v - SWAR_ONE_BYTES) & ~v & SWAR_HIGH_BITS) === 0) {
+        zeros = 0;
+        w++;
+        continue;
+      }
+      const base = i + (w << 2);
+      for (let j = 0; j < 4; j++) {
+        const idx = base + j;
+        const b = stuffed[idx];
+        if (zeros === 2) {
+          if (b === 0x03) {
+            if (idx + 1 >= len || stuffed[idx + 1] > 0x03) {
+              return null;
+            }
+            skipOffsets.push(idx);
+            zeros = 0;
+            continue;
+          }
+          if (b <= 0x02) {
+            return null;
+          }
+        }
+        zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
+      }
+      w++;
+    }
+    i += wordCount << 2;
+  }
+
+  while (i < len) {
+    const b = stuffed[i];
+    if (zeros === 2) {
+      if (b === 0x03) {
+        if (i + 1 >= len || stuffed[i + 1] > 0x03) {
+          return null;
+        }
+        skipOffsets.push(i);
+        zeros = 0;
+        i++;
+        continue;
+      }
+      if (b <= 0x02) {
+        return null;
+      }
+    }
+    zeros = b === 0x00 ? (zeros < 2 ? zeros + 1 : 2) : 0;
+    i++;
+  }
+
+  return skipOffsets;
+}
+
+function materializeRbspUnstuffed(
+  stuffed: Uint8Array,
+  skipOffsets: readonly number[],
+): Uint8Array<ArrayBuffer> {
+  if (skipOffsets.length === 0) {
+    return new Uint8Array(stuffed);
+  }
+  const out = new Uint8Array(stuffed.length - skipOffsets.length);
+  let srcPos = 0;
+  let dstPos = 0;
+  for (let k = 0; k < skipOffsets.length; k++) {
+    const skipAt = skipOffsets[k];
+    if (skipAt > srcPos) {
+      out.set(stuffed.subarray(srcPos, skipAt), dstPos);
+      dstPos += skipAt - srcPos;
+    }
+    srcPos = skipAt + 1;
+  }
+  if (srcPos < stuffed.length) {
+    out.set(stuffed.subarray(srcPos), dstPos);
+  }
+  return out;
+}
+
+function rbspUnstuffView(stuffed: Uint8Array, initialZeroCount = 0): Uint8Array | null {
+  const skipOffsets = scanRbspUnstuffOffsets(stuffed, initialZeroCount);
+  if (!skipOffsets) {
+    return null;
+  }
+  if (skipOffsets.length === 0) {
+    return stuffed;
+  }
+  return materializeRbspUnstuffed(stuffed, skipOffsets);
 }
 
 /**
@@ -364,31 +617,11 @@ export function rbspUnstuff(
   stuffed: Uint8Array,
   initialZeroCount = 0,
 ): Uint8Array<ArrayBuffer> | null {
-  const out = new Uint8Array(stuffed.length);
-  let writePos = 0;
-  let zeros = Math.min(2, Math.max(0, initialZeroCount));
-  for (let i = 0; i < stuffed.length; i++) {
-    const b = stuffed[i];
-    if (zeros === 2) {
-      if (b === 0x03) {
-        if (i + 1 >= stuffed.length || stuffed[i + 1] > 0x03) {
-          return null;
-        }
-        zeros = 0;
-        continue;
-      }
-      if (b <= 0x02) {
-        return null;
-      }
-    }
-    out[writePos++] = b;
-    if (b === 0x00) {
-      zeros = Math.min(2, zeros + 1);
-    } else {
-      zeros = 0;
-    }
+  const skipOffsets = scanRbspUnstuffOffsets(stuffed, initialZeroCount);
+  if (!skipOffsets) {
+    return null;
   }
-  return out.subarray(0, writePos);
+  return materializeRbspUnstuffed(stuffed, skipOffsets);
 }
 
 function findH264SplitOffset(data: Uint8Array): number {
@@ -858,7 +1091,7 @@ function parseDecryptionParts(
     const splitOffset = findH264SplitOffset(frame);
     const unencryptedHeader = frame.subarray(0, splitOffset);
     const stuffedBody = frame.subarray(splitOffset);
-    const unstuffed = rbspUnstuff(stuffedBody, countTrailingZeros(unencryptedHeader));
+    const unstuffed = rbspUnstuffView(stuffedBody, countTrailingZeros(unencryptedHeader));
     if (!unstuffed || unstuffed.byteLength < MEDIA_E2EE_GCM_TAG_BYTES + MEDIA_E2EE_TRAILER_BYTES) {
       return null;
     }
