@@ -1,7 +1,10 @@
+import { DEFAULT_EPHEMERAL_TURN_TTL_SECONDS, probeTurnConnectivity } from './turnProbe';
 import type {
+  CloudflareTurnResolveResult,
   DesktopBridge,
   DesktopFlavorInfo,
   DesktopLifecycleEvent,
+  DesktopTurnConfig,
   DesktopUpdateCheckResult,
   SidecarEvent,
   StartLocalInstanceInput,
@@ -155,6 +158,59 @@ export function createTauriDesktopBridge(): DesktopBridge {
         return null;
       }
       return fetchLatestReleaseManifest(info.appVersion);
+    },
+    probeTurnConnectivity: async (config, signal) => {
+      const info = cachedFlavorInfo ?? (await getFlavorInfo());
+      if (info.flavor === 'tor') {
+        return { ok: false, code: 'unavailable' };
+      }
+
+      const resolveCloudflareCredentials = async (
+        turnConfig: DesktopTurnConfig,
+        resolveSignal?: AbortSignal,
+      ): Promise<CloudflareTurnResolveResult> => {
+        if (resolveSignal?.aborted) {
+          return { ok: false, code: 'cancelled' };
+        }
+        const { core } = getTauriApis();
+        if (!core?.invoke) {
+          return { ok: false, code: 'unavailable' };
+        }
+        const invokePromise = core
+          .invoke<CloudflareTurnResolveResult>('resolve_cloudflare_turn_credentials', {
+            turnConfig: {
+              ...turnConfig,
+              turnTtlSeconds: DEFAULT_EPHEMERAL_TURN_TTL_SECONDS,
+            },
+          })
+          .catch((): CloudflareTurnResolveResult => ({
+            ok: false,
+            code: 'cloudflare_network_error',
+          }));
+
+        if (!resolveSignal) {
+          return invokePromise;
+        }
+
+        let onAbort: (() => void) | undefined;
+        try {
+          return await new Promise<CloudflareTurnResolveResult>((resolve) => {
+            onAbort = () => resolve({ ok: false, code: 'cancelled' });
+            resolveSignal.addEventListener('abort', onAbort, { once: true });
+            void invokePromise.then((res) => {
+              if (!resolveSignal.aborted) {
+                resolve(res);
+              }
+            });
+          });
+        } finally {
+          if (onAbort) {
+            resolveSignal.removeEventListener('abort', onAbort);
+          }
+        }
+      };
+
+      return probeTurnConnectivity(config, { signal, resolveCloudflareCredentials });
     },
     subscribeSidecarEvents: (listener) =>
       subscribeTauriEvent<SidecarEvent>('pulso://sidecar-event', listener),

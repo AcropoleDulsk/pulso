@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { encodeBase64Url } from '../../shared/joinAuth';
 import type { TransportEvent } from '../domain/types';
 import { BroadcastChannelTransport, type BroadcastChannelLike } from './BroadcastChannelTransport';
+
+const BC_SECRET_A = encodeBase64Url(new Uint8Array(32).fill(0x11));
+const BC_SECRET_B = encodeBase64Url(new Uint8Array(32).fill(0x22));
 
 function createFakeBroadcastChannelFactory() {
   const channels = new Map<string, Set<FakeChannel>>();
@@ -53,11 +57,25 @@ describe('BroadcastChannelTransport', () => {
       roomCode: 'X9K2-P7M4',
       displayName: 'Anfitrião Secreto',
       mode: 'normal',
+      secretKey: BC_SECRET_A,
     });
+
+    // Wrong secret is rejected with invalid_invite
+    const badIntruder = new BroadcastChannelTransport({ channelFactory, joinTimeoutMs: 50 });
+    const badIntruderEvents: TransportEvent[] = [];
+    badIntruder.subscribe((e) => badIntruderEvents.push(e));
+    await badIntruder.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'Mallory',
+      secretKey: BC_SECRET_B,
+    });
+    expect(badIntruderEvents).toEqual([{ type: 'room_error', code: 'invalid_invite' }]);
+    badIntruder.dispose();
 
     await guest.joinRoom({
       roomCode: 'X9K2-P7M4',
       displayName: 'João Silva',
+      secretKey: BC_SECRET_A,
     });
 
     expect(guestEvents.some((e) => e.type === 'room_joined')).toBe(true);
@@ -65,7 +83,7 @@ describe('BroadcastChannelTransport', () => {
 
     // Send a message between Host and Guest before intruder attempts to join
     await host.sendEncryptedMessage({
-      version: 1,
+      version: 2,
       roomCode: 'X9K2-P7M4',
       senderId: 'host-1',
       senderRole: 'host',
@@ -78,6 +96,7 @@ describe('BroadcastChannelTransport', () => {
     await intruder.joinRoom({
       roomCode: 'X9K2-P7M4',
       displayName: 'Intruso',
+      secretKey: BC_SECRET_A,
     });
 
     expect(intruderEvents).toEqual([{ type: 'room_error', code: 'room_full' }]);
@@ -96,6 +115,7 @@ describe('BroadcastChannelTransport', () => {
     await guest.joinRoom({
       roomCode: 'A7K9-M2P4',
       displayName: 'Visitante',
+      secretKey: BC_SECRET_A,
     });
 
     expect(events).toEqual([{ type: 'room_error', code: 'room_not_found' }]);
@@ -118,12 +138,14 @@ describe('BroadcastChannelTransport', () => {
       roomCode: 'X9K2-P7M4',
       displayName: 'Ana',
       mode: 'normal',
+      secretKey: BC_SECRET_A,
       inactivityDurationMs: 120_000,
     });
 
     await guest.joinRoom({
       roomCode: 'X9K2-P7M4',
       displayName: 'João',
+      secretKey: BC_SECRET_A,
     });
 
     await guest.notifyActivity();
@@ -158,11 +180,13 @@ describe('BroadcastChannelTransport', () => {
       roomCode: 'X9K2-P7M4',
       displayName: 'Ana',
       mode: 'normal',
+      secretKey: BC_SECRET_A,
     });
 
     await guest.joinRoom({
       roomCode: 'X9K2-P7M4',
       displayName: 'João',
+      secretKey: BC_SECRET_A,
     });
 
     await guest.expireRoom();
@@ -214,19 +238,24 @@ describe('BroadcastChannelTransport', () => {
       roomCode: 'X9K2-P7M4',
       displayName: 'Ana',
       mode: 'normal',
+      secretKey: BC_SECRET_A,
     });
 
     // Simulate StrictMode Mount 1 -> Cleanup 1 before async join_accepted arrives -> Mount 2 retry
-    void guest.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João' });
+    void guest.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João', secretKey: BC_SECRET_A });
     await guest.leaveRoom();
     await new Promise((r) => setTimeout(r, 10));
 
-    await guest.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João' });
+    await guest.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João', secretKey: BC_SECRET_A });
 
     expect(guestEvents.some((e) => e.type === 'room_joined')).toBe(true);
     expect(guestEvents.some((e) => e.type === 'room_error' && e.code === 'room_full')).toBe(false);
 
-    await intruder.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'Intruso' });
+    await intruder.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'Intruso',
+      secretKey: BC_SECRET_A,
+    });
     expect(intruderEvents).toEqual([{ type: 'room_error', code: 'room_full' }]);
 
     host.dispose();

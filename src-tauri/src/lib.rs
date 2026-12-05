@@ -17,6 +17,8 @@ use crate::process_tree::{
     cleanup_stale_tor_dirs_in, create_ephemeral_tor_dir, ensure_tor_temp_dir_purged,
     ManagedProcess,
 };
+#[cfg(not(feature = "flavor-tor"))]
+use crate::sidecar_protocol::build_cloudflare_turn_resolve_plan;
 use crate::sidecar_protocol::{
     build_local_spawn_plan, build_tor_spawn_plan, is_allowed_browser_url,
     parse_sidecar_event_line, BridgeMode, ParsedSidecarEvent, SidecarSpawnPlan, TurnConfigInput,
@@ -38,6 +40,45 @@ pub struct TurnConfigPayload {
     pub turn_username: Option<String>,
     pub turn_credential: Option<String>,
     pub turn_secret: Option<String>,
+    pub cloudflare_turn_key_id: Option<String>,
+    pub cloudflare_api_token: Option<String>,
+    pub turn_ttl_seconds: Option<u32>,
+}
+
+#[cfg(not(feature = "flavor-tor"))]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudflareTurnResolveResponse {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub urls: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credential: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+#[cfg(not(feature = "flavor-tor"))]
+impl CloudflareTurnResolveResponse {
+    fn err(code: &str) -> Self {
+        Self {
+            ok: false,
+            urls: None,
+            username: None,
+            credential: None,
+            code: Some(code.to_string()),
+        }
+    }
+}
+
+#[cfg(not(feature = "flavor-tor"))]
+pub fn parse_cloudflare_resolve_output(stdout_line: &str) -> CloudflareTurnResolveResponse {
+    match serde_json::from_str::<CloudflareTurnResolveResponse>(stdout_line.trim()) {
+        Ok(parsed) => parsed,
+        Err(_) => CloudflareTurnResolveResponse::err("cloudflare_network_error"),
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -336,6 +377,9 @@ fn start_local_instance(
         turn_username: cfg.turn_username,
         turn_credential: cfg.turn_credential,
         turn_secret: cfg.turn_secret,
+        cloudflare_turn_key_id: cfg.cloudflare_turn_key_id,
+        cloudflare_api_token: cfg.cloudflare_api_token,
+        turn_ttl_seconds: cfg.turn_ttl_seconds,
     });
 
     let plan = build_local_spawn_plan(
@@ -346,6 +390,99 @@ fn start_local_instance(
     );
 
     spawn_supervised_sidecar(&app, &state, plan, None)
+}
+
+#[cfg(not(feature = "flavor-tor"))]
+#[tauri::command]
+async fn resolve_cloudflare_turn_credentials(
+    app: AppHandle,
+    turn_config: TurnConfigPayload,
+) -> Result<CloudflareTurnResolveResponse, String> {
+    if !current_flavor().allows_cloudflare_turn() {
+        return Ok(CloudflareTurnResolveResponse::err("unavailable"));
+    }
+
+    let key_id = turn_config
+        .cloudflare_turn_key_id
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let api_token = turn_config
+        .cloudflare_api_token
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+
+    if key_id.is_empty() || api_token.is_empty() {
+        return Ok(CloudflareTurnResolveResponse::err(
+            "cloudflare_invalid_credentials",
+        ));
+    }
+
+    let turn_input = TurnConfigInput {
+        turn_urls: turn_config.turn_urls.unwrap_or_default(),
+        turn_username: None,
+        turn_credential: None,
+        turn_secret: None,
+        cloudflare_turn_key_id: Some(key_id),
+        cloudflare_api_token: Some(api_token),
+        turn_ttl_seconds: turn_config.turn_ttl_seconds,
+    };
+
+    let result = tauri::async_runtime::spawn_blocking(move || -> CloudflareTurnResolveResponse {
+        let Ok(sidecar_path) = resolve_bundled_executable(&app, "pulso-sidecar") else {
+            return CloudflareTurnResolveResponse::err("unavailable");
+        };
+        let plan = build_cloudflare_turn_resolve_plan(&turn_input);
+        let Ok(mut managed) =
+            ManagedProcess::spawn(&sidecar_path, &plan.args, plan.stdin_json.as_deref())
+        else {
+            return CloudflareTurnResolveResponse::err("cloudflare_network_error");
+        };
+
+        // Close stdin immediately after delivering the single RAM-only JSON line.
+        drop(managed.child.stdin.take());
+
+        let stdout = managed.child.stdout.take();
+        let stderr = managed.child.stderr.take();
+
+        if let Some(err_stream) = stderr {
+            std::thread::spawn(move || {
+                let reader = BufReader::new(err_stream);
+                for _ in reader.lines() {}
+            });
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+        if let Some(out_stream) = stdout {
+            std::thread::spawn(move || {
+                let mut reader = BufReader::new(out_stream);
+                let mut line = String::new();
+                let res = reader.read_line(&mut line).ok().filter(|n| *n > 0).map(|_| line);
+                let _ = tx.send(res);
+            });
+        } else {
+            let _ = tx.send(None);
+        }
+
+        let maybe_line = rx.recv_timeout(Duration::from_secs(10)).ok().flatten();
+        if matches!(managed.child.try_wait(), Ok(None)) {
+            managed.terminate_tree(Duration::from_secs(1));
+        } else {
+            let _ = managed.child.wait();
+        }
+
+        match maybe_line {
+            Some(line) => parse_cloudflare_resolve_output(&line),
+            None => CloudflareTurnResolveResponse::err("cloudflare_network_error"),
+        }
+    })
+    .await
+    .map_err(|err| format!("Cloudflare TURN resolve task failed: {err}"))?;
+
+    Ok(result)
 }
 
 #[tauri::command]
@@ -364,7 +501,7 @@ pub fn run() {
     let flavor = current_flavor();
     let app_state = AppState::default();
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(app_state.clone())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
@@ -406,15 +543,30 @@ pub fn run() {
                     notify_minimized_to_tray(window.app_handle());
                 }
             }
-        })
-        .invoke_handler(tauri::generate_handler![
-            get_flavor_info,
-            start_tor_instance,
-            restart_tor_with_snowflake,
-            start_local_instance,
-            stop_and_purge,
-            open_in_browser
-        ])
+        });
+
+    #[cfg(not(feature = "flavor-tor"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_flavor_info,
+        start_tor_instance,
+        restart_tor_with_snowflake,
+        start_local_instance,
+        resolve_cloudflare_turn_credentials,
+        stop_and_purge,
+        open_in_browser
+    ]);
+
+    #[cfg(feature = "flavor-tor")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_flavor_info,
+        start_tor_instance,
+        restart_tor_with_snowflake,
+        start_local_instance,
+        stop_and_purge,
+        open_in_browser
+    ]);
+
+    let app = builder
         .build(tauri::generate_context!())
         .expect("error while building PULSO desktop application");
 
@@ -445,5 +597,36 @@ mod tests {
         let response = stop_active_instance(&state);
         assert!(response.purged_data_dir);
         assert!(!state.inner.lock().unwrap().active);
+    }
+
+    #[cfg(not(feature = "flavor-tor"))]
+    #[test]
+    fn parses_cloudflare_resolve_output_and_sanitizes_malformed_lines() {
+        assert!(current_flavor().allows_cloudflare_turn());
+        let ok_res = parse_cloudflare_resolve_output(
+            r#"{"ok":true,"urls":["turn:turn.cloudflare.com:3478?transport=udp"],"username":"u1","credential":"c1"}"#,
+        );
+        assert!(ok_res.ok);
+        assert_eq!(ok_res.username.as_deref(), Some("u1"));
+        assert_eq!(ok_res.credential.as_deref(), Some("c1"));
+        assert_eq!(
+            ok_res.urls,
+            Some(vec!["turn:turn.cloudflare.com:3478?transport=udp".to_string()])
+        );
+
+        let invalid_res =
+            parse_cloudflare_resolve_output(r#"{"ok":false,"code":"cloudflare_invalid_credentials"}"#);
+        assert!(!invalid_res.ok);
+        assert_eq!(invalid_res.code.as_deref(), Some("cloudflare_invalid_credentials"));
+
+        let malformed_res = parse_cloudflare_resolve_output("not-json");
+        assert!(!malformed_res.ok);
+        assert_eq!(malformed_res.code.as_deref(), Some("cloudflare_network_error"));
+    }
+
+    #[cfg(feature = "flavor-tor")]
+    #[test]
+    fn tor_flavor_disables_cloudflare_turn_at_compile_time() {
+        assert!(!current_flavor().allows_cloudflare_turn());
     }
 }

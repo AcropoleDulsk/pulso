@@ -65,5 +65,8 @@ export function applyTunnelStateToRuntimeInfo(base: RuntimeInfo, state: TunnelSt
   if (base.turnConfigured !== undefined) {
     next.turnConfigured = base.turnConfigured;
   }
+  if (base.turnProvider !== undefined) {
+    next.turnProvider = base.turnProvider;
+  }
   return next;
 }

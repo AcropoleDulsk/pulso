@@ -1,7 +1,6 @@
 import {
   Check,
   Clock,
-  Copy,
   Globe,
   Link2,
   Lock,
@@ -9,6 +8,7 @@ import {
   Moon,
   RefreshCw,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Sun,
   Video,
@@ -23,6 +23,7 @@ import {
   formatInactivityDisplay,
   type InactivityAlertLevel,
 } from '../session/inactivityTimer';
+import type { E2eeState } from '../session/useRoomSession';
 import { useTheme } from '../theme/ThemeContext';
 import { getInitials } from '../utils/formatters';
 import { PulsoLogo } from './PulsoLogo';
@@ -33,13 +34,13 @@ export interface RoomSidebarProps {
   onionAddress?: string | null;
   localParticipant: Participant;
   participants: Participant[];
-  copiedCode: boolean;
   copiedLink: boolean;
+  canCopyInvite?: boolean;
   e2eeReady: boolean;
+  e2eeState?: E2eeState;
   inactivityRemainingMs?: number;
   inactivityAlertLevel?: InactivityAlertLevel;
   onRenewActivity?: () => void;
-  onCopyCode: () => void;
   onCopyLink: () => void;
   onOpenSas: () => void;
   onOpenSettings?: () => void;
@@ -61,13 +62,13 @@ export function RoomSidebarContent({
   onionAddress,
   localParticipant,
   participants,
-  copiedCode,
   copiedLink,
+  canCopyInvite = true,
   e2eeReady,
+  e2eeState,
   inactivityRemainingMs = DEFAULT_INACTIVITY_DURATION_MS,
   inactivityAlertLevel = 'normal',
   onRenewActivity,
-  onCopyCode,
   onCopyLink,
   onOpenSas,
   onOpenSettings,
@@ -79,6 +80,8 @@ export function RoomSidebarContent({
   const { theme, toggleTheme } = useTheme();
   const isDark = theme === 'dark';
   const isTorMode = roomMode === 'tor';
+  const resolvedE2eeState: E2eeState = e2eeState ?? (e2eeReady ? 'verified' : 'waiting_peer');
+  const isSasVerified = resolvedE2eeState === 'verified';
 
   const onlineCount = participants.filter((p) => p.online).length;
   const onlineText = t.room.peopleOnline(onlineCount);
@@ -122,19 +125,6 @@ export function RoomSidebarContent({
             <span className="font-mono-tabular text-sm font-semibold tracking-wider text-white">
               {roomCode}
             </span>
-            <button
-              type="button"
-              onClick={onCopyCode}
-              aria-label={t.room.copyCodeSidebar}
-              title={t.room.copyCode}
-              className="text-slate-400 hover:text-white transition cursor-pointer"
-            >
-              {copiedCode ? (
-                <Check className="h-4 w-4 text-[#22C55E]" />
-              ) : (
-                <Copy className="h-4 w-4" />
-              )}
-            </button>
           </div>
           <div className="mt-2.5 flex items-center gap-2 text-xs text-slate-300">
             <span className="h-2 w-2 rounded-full bg-[#22C55E]" aria-hidden="true" />
@@ -253,12 +243,22 @@ export function RoomSidebarContent({
           <button
             type="button"
             onClick={onOpenSas}
-            className="mt-2 w-full flex items-center gap-2 rounded-lg px-1.5 py-1.5 text-xs font-medium text-emerald-300 hover:bg-[#1B1D2C] hover:text-emerald-200 transition cursor-pointer text-left"
+            className={`mt-2 w-full flex items-center gap-2 rounded-lg px-1.5 py-1.5 text-xs font-medium hover:bg-[#1B1D2C] transition cursor-pointer text-left ${
+              isSasVerified
+                ? 'text-emerald-300 hover:text-emerald-200'
+                : resolvedE2eeState === 'awaiting_sas'
+                  ? 'text-amber-300 hover:text-amber-200'
+                  : 'text-slate-300 hover:text-white'
+            }`}
           >
-            <ShieldCheck
-              className={`h-4 w-4 shrink-0 ${e2eeReady ? 'text-emerald-400' : 'text-slate-400'}`}
-              aria-hidden="true"
-            />
+            {resolvedE2eeState === 'awaiting_sas' ? (
+              <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" aria-hidden="true" />
+            ) : (
+              <ShieldCheck
+                className={`h-4 w-4 shrink-0 ${isSasVerified ? 'text-emerald-400' : 'text-slate-400'}`}
+                aria-hidden="true"
+              />
+            )}
             <span className="truncate">{t.e2ee.verifyAction}</span>
           </button>
         </div>
@@ -270,18 +270,20 @@ export function RoomSidebarContent({
         </p>
 
         <div className="space-y-1">
-          <button
-            type="button"
-            onClick={onCopyLink}
-            className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-300 hover:bg-[#1B1D2C] hover:text-white transition cursor-pointer"
-          >
-            {copiedLink ? (
-              <Check className="h-4 w-4 text-[#22C55E]" />
-            ) : (
-              <Link2 className="h-4 w-4 text-slate-400" />
-            )}
-            <span>{copiedLink ? t.room.linkCopied : t.room.copyLink}</span>
-          </button>
+          {canCopyInvite && (
+            <button
+              type="button"
+              onClick={onCopyLink}
+              className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium text-slate-300 hover:bg-[#1B1D2C] hover:text-white transition cursor-pointer"
+            >
+              {copiedLink ? (
+                <Check className="h-4 w-4 text-[#22C55E]" />
+              ) : (
+                <Link2 className="h-4 w-4 text-slate-400" />
+              )}
+              <span>{copiedLink ? t.room.linkCopied : t.room.copyLink}</span>
+            </button>
+          )}
 
           {onOpenSettings && (
             <button

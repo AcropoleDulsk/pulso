@@ -854,6 +854,10 @@ export class TorController extends EventEmitter {
         // Files not yet written by Tor daemon.
       }
 
+      if (Date.now() >= deadline) {
+        break;
+      }
+
       await delay(pollMs);
     }
 

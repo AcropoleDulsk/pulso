@@ -1,7 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  computeJoinProof,
+  deriveJoinAuthKey,
+  encodeBase64Url,
+} from '../../shared/joinAuth';
 import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../../shared/protocol';
 import type { TransportEvent } from '../domain/types';
 import { WebSocketTransport, type WebSocketLike } from './WebSocketTransport';
+
+const TEST_SECRET = encodeBase64Url(new Uint8Array(32).fill(0x11));
+const TEST_ROOM_SESSION_ID = encodeBase64Url(new Uint8Array(16).fill(0x22));
+const TEST_CHALLENGE_NONCE = encodeBase64Url(new Uint8Array(32).fill(0x33));
+const TEST_SESSION_TOKEN_1 = encodeBase64Url(new Uint8Array(32).fill(0x44));
+const TEST_SESSION_TOKEN_2 = encodeBase64Url(new Uint8Array(32).fill(0x55));
 
 class FakeWebSocket implements WebSocketLike {
   readyState = 0; // CONNECTING
@@ -48,6 +59,10 @@ class FakeWebSocket implements WebSocketLike {
     this.dispatch('message', { data: JSON.stringify(message) });
   }
 
+  receiveRaw(data: string): void {
+    this.dispatch('message', { data });
+  }
+
   fail(): void {
     this.readyState = 3;
     this.dispatch('error');
@@ -62,7 +77,7 @@ class FakeWebSocket implements WebSocketLike {
 }
 
 describe('WebSocketTransport', () => {
-  it('connects, sends create_room, emits room_joined, and omits senderName on wire envelopes', async () => {
+  it('connects, sends create_room with joinAuthKey, emits room_joined, and omits senderName on wire envelopes', async () => {
     const sockets: FakeWebSocket[] = [];
     const transport = new WebSocketTransport({
       url: 'ws://127.0.0.1:3001/ws',
@@ -76,13 +91,18 @@ describe('WebSocketTransport', () => {
     const events: TransportEvent[] = [];
     transport.subscribe((e) => events.push(e));
 
+    const expectedJoinAuthKey = await deriveJoinAuthKey(TEST_SECRET, 'X9K2-P7M4');
+
     const createPromise = transport.createRoom({
       roomCode: 'X9K2-P7M4',
       displayName: 'Ana',
       mode: 'normal',
+      secretKey: TEST_SECRET,
     });
 
-    expect(sockets).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
     const ws = sockets[0];
     ws.open();
 
@@ -92,24 +112,30 @@ describe('WebSocketTransport', () => {
       roomCode: 'X9K2-P7M4',
       displayName: 'Ana',
       mode: 'normal',
+      joinAuthKey: expectedJoinAuthKey,
     });
 
     ws.receiveServerMessage({
       type: 'room_joined',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-1', displayName: 'Ana', role: 'host', online: true },
       participants: [{ id: 'p-1', displayName: 'Ana', role: 'host', online: true }],
       mode: 'normal',
       expiresAt: 1_700_003_600_000,
-      sessionToken: 'tok-1',
+      sessionToken: TEST_SESSION_TOKEN_1,
     });
 
     await createPromise;
-    expect(events[0]).toMatchObject({ type: 'room_joined', roomCode: 'X9K2-P7M4' });
+    expect(events[0]).toMatchObject({
+      type: 'room_joined',
+      roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
+    });
 
     await transport.sendEncryptedMessage({
-      version: 1,
+      version: 2,
       roomCode: 'X9K2-P7M4',
       senderId: 'p-1',
       senderRole: 'host',
@@ -132,6 +158,100 @@ describe('WebSocketTransport', () => {
     expect(ws.closedCount).toBe(1);
   });
 
+  it('performs join_init -> join_challenge -> join_room with joinProof and rejects missing secretKey with invalid_invite', async () => {
+    const sockets: FakeWebSocket[] = [];
+    const transport = new WebSocketTransport({
+      url: 'ws://127.0.0.1:3001/ws',
+      webSocketFactory: () => {
+        const ws = new FakeWebSocket();
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const events: TransportEvent[] = [];
+    transport.subscribe((e) => events.push(e));
+
+    // Missing secretKey -> emits invalid_invite without opening socket
+    await transport.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João' });
+    expect(events).toEqual([{ type: 'room_error', code: 'invalid_invite' }]);
+    expect(sockets).toHaveLength(0);
+
+    const joinPromise = transport.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'João',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
+    const ws = sockets[0];
+    ws.open();
+
+    expect(JSON.parse(ws.sent[0])).toEqual({
+      type: 'join_init',
+      version: WS_PROTOCOL_VERSION,
+      roomCode: 'X9K2-P7M4',
+    });
+
+    ws.receiveServerMessage({
+      type: 'join_challenge',
+      version: WS_PROTOCOL_VERSION,
+      roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
+      challengeNonce: TEST_CHALLENGE_NONCE,
+      expiresAt: Date.now() + 15_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(ws.sent).toHaveLength(2);
+    });
+
+    const joinAuthKey = await deriveJoinAuthKey(TEST_SECRET, 'X9K2-P7M4');
+    const expectedProof = await computeJoinProof(joinAuthKey, {
+      roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
+      challengeNonce: TEST_CHALLENGE_NONCE,
+    });
+    expect(JSON.parse(ws.sent[1])).toEqual({
+      type: 'join_room',
+      version: WS_PROTOCOL_VERSION,
+      roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
+      displayName: 'João',
+      joinProof: expectedProof,
+    });
+
+    // Malformed server frame with extra property is silently dropped
+    ws.receiveRaw(
+      JSON.stringify({
+        type: 'typing',
+        version: WS_PROTOCOL_VERSION,
+        participantId: 'p-1',
+        isTyping: true,
+        unexpectedExtra: 'drop-me',
+      }),
+    );
+    expect(events.some((e) => e.type === 'typing')).toBe(false);
+
+    ws.receiveServerMessage({
+      type: 'room_joined',
+      version: WS_PROTOCOL_VERSION,
+      roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
+      participant: { id: 'p-2', displayName: 'João', role: 'guest', online: true },
+      participants: [
+        { id: 'p-1', displayName: 'Ana', role: 'host', online: true },
+        { id: 'p-2', displayName: 'João', role: 'guest', online: true },
+      ],
+      mode: 'normal',
+      expiresAt: 1_700_003_600_000,
+      sessionToken: TEST_SESSION_TOKEN_1,
+    });
+    await joinPromise;
+    expect(events.at(-1)).toMatchObject({ type: 'room_joined', roomCode: 'X9K2-P7M4' });
+  });
+
   it('handles React StrictMode leaveRoom() during CONNECTING without leaking sockets or emitting transport_error', async () => {
     const sockets: FakeWebSocket[] = [];
     const transport = new WebSocketTransport({
@@ -147,7 +267,14 @@ describe('WebSocketTransport', () => {
     transport.subscribe((e) => events.push(e));
 
     // Mount 1 starts joining while socket is still CONNECTING (readyState === 0)
-    const join1 = transport.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João' });
+    const join1 = transport.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'João',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
     // StrictMode Cleanup 1 aborts before socket opens
     await transport.leaveRoom();
     await join1;
@@ -159,13 +286,20 @@ describe('WebSocketTransport', () => {
     expect(events).toEqual([]);
 
     // Mount 2 retries cleanly
-    const join2 = transport.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João' });
-    expect(sockets).toHaveLength(2);
+    const join2 = transport.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'João',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(2);
+    });
     sockets[1].open();
     sockets[1].receiveServerMessage({
       type: 'room_joined',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-2', displayName: 'João', role: 'guest', online: true },
       participants: [
         { id: 'p-1', displayName: 'Ana', role: 'host', online: true },
@@ -200,14 +334,21 @@ describe('WebSocketTransport', () => {
     const events: TransportEvent[] = [];
     transport.subscribe((e) => events.push(e));
 
-    const joinPromise = transport.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João' });
+    const joinPromise = transport.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'João',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
     sockets[0].fail();
     await joinPromise;
 
     expect(events).toEqual([{ type: 'room_error', code: 'transport_error' }]);
   });
 
-  it('automatically reconnects via reconnect_room using RAM-only sessionToken on unexpected drop', async () => {
+  it('automatically reconnects via reconnect_room and rotates single-use sessionToken returned in reconnected', async () => {
     vi.useFakeTimers();
     const sockets: FakeWebSocket[] = [];
     const transport = new WebSocketTransport({
@@ -224,12 +365,20 @@ describe('WebSocketTransport', () => {
     const events: TransportEvent[] = [];
     transport.subscribe((e) => events.push(e));
 
-    const joinPromise = transport.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'João' });
+    const joinPromise = transport.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'João',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
     sockets[0].open();
     sockets[0].receiveServerMessage({
       type: 'room_joined',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-2', displayName: 'João', role: 'guest', online: true },
       participants: [
         { id: 'p-1', displayName: 'Ana', role: 'host', online: true },
@@ -237,7 +386,7 @@ describe('WebSocketTransport', () => {
       ],
       mode: 'normal',
       expiresAt: 1_700_003_600_000,
-      sessionToken: 'ephemeral-ram-token',
+      sessionToken: TEST_SESSION_TOKEN_1,
     });
     await joinPromise;
 
@@ -245,7 +394,7 @@ describe('WebSocketTransport', () => {
     sockets[0].fail();
     expect(events.at(-1)).toEqual({ type: 'reconnecting' });
 
-    // Advance backoff -> opens second socket and sends reconnect_room
+    // Advance backoff -> opens second socket and sends reconnect_room with token 1
     await vi.advanceTimersByTimeAsync(250);
     expect(sockets).toHaveLength(2);
     sockets[1].open();
@@ -254,13 +403,14 @@ describe('WebSocketTransport', () => {
       type: 'reconnect_room',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
-      sessionToken: 'ephemeral-ram-token',
+      sessionToken: TEST_SESSION_TOKEN_1,
     });
 
     sockets[1].receiveServerMessage({
       type: 'reconnected',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-2', displayName: 'João', role: 'guest', online: true },
       participants: [
         { id: 'p-1', displayName: 'Ana', role: 'host', online: true },
@@ -268,6 +418,7 @@ describe('WebSocketTransport', () => {
       ],
       mode: 'normal',
       expiresAt: 1_700_003_600_000,
+      sessionToken: TEST_SESSION_TOKEN_2,
     });
 
     expect(events.at(-1)).toMatchObject({
@@ -275,23 +426,22 @@ describe('WebSocketTransport', () => {
       roomCode: 'X9K2-P7M4',
     });
 
-    // Messaging works over the reconnected socket
-    await transport.sendEncryptedMessage({
-      version: 1,
+    // Second drop uses the ROTATED token 2 (single-use rotation)
+    sockets[1].fail();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(sockets).toHaveLength(3);
+    sockets[2].open();
+    expect(JSON.parse(sockets[2].sent[0])).toEqual({
+      type: 'reconnect_room',
+      version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
-      senderId: 'p-2',
-      senderRole: 'guest',
-      seq: 5,
-      iv: 'iv-5',
-      ciphertext: 'cipher-5',
-      sentAt: 1_700_000_010_000,
+      sessionToken: TEST_SESSION_TOKEN_2,
     });
-    expect(sockets[1].sent).toHaveLength(2);
 
     // Explicit leaveRoom clears RAM sessionToken and must not reconnect on close
     await transport.leaveRoom();
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(sockets).toHaveLength(2);
+    expect(sockets).toHaveLength(3);
   });
 
   it('stops retrying when server returns room_not_found or when 30s grace window expires', async () => {
@@ -312,17 +462,26 @@ describe('WebSocketTransport', () => {
     const events1: TransportEvent[] = [];
     t1.subscribe((e) => events1.push(e));
 
-    const p1 = t1.createRoom({ roomCode: 'X9K2-P7M4', displayName: 'Ana', mode: 'normal' });
+    const p1 = t1.createRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'Ana',
+      mode: 'normal',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets1).toHaveLength(1);
+    });
     sockets1[0].open();
     sockets1[0].receiveServerMessage({
       type: 'room_joined',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-1', displayName: 'Ana', role: 'host', online: true },
       participants: [{ id: 'p-1', displayName: 'Ana', role: 'host', online: true }],
       mode: 'normal',
       expiresAt: 1_700_003_600_000,
-      sessionToken: 'tok-host',
+      sessionToken: TEST_SESSION_TOKEN_1,
     });
     await p1;
 
@@ -354,17 +513,26 @@ describe('WebSocketTransport', () => {
     const events2: TransportEvent[] = [];
     t2.subscribe((e) => events2.push(e));
 
-    const p2 = t2.createRoom({ roomCode: 'A7K9-M2P4', displayName: 'Ana', mode: 'normal' });
+    const p2 = t2.createRoom({
+      roomCode: 'A7K9-M2P4',
+      displayName: 'Ana',
+      mode: 'normal',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets2).toHaveLength(1);
+    });
     sockets2[0].open();
     sockets2[0].receiveServerMessage({
       type: 'room_joined',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'A7K9-M2P4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-1', displayName: 'Ana', role: 'host', online: true },
       participants: [{ id: 'p-1', displayName: 'Ana', role: 'host', online: true }],
       mode: 'normal',
       expiresAt: 1_700_003_600_000,
-      sessionToken: 'tok-host-2',
+      sessionToken: TEST_SESSION_TOKEN_2,
     });
     await p2;
 
@@ -397,12 +565,20 @@ describe('WebSocketTransport', () => {
     const events: TransportEvent[] = [];
     transport.subscribe((e) => events.push(e));
 
-    const joinNormal = transport.joinRoom({ roomCode: 'X9K2-P7M4', displayName: 'Ana' });
+    const joinNormal = transport.joinRoom({
+      roomCode: 'X9K2-P7M4',
+      displayName: 'Ana',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
     sockets[0].open();
     sockets[0].receiveServerMessage({
       type: 'room_joined',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'X9K2-P7M4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-1', displayName: 'Ana', role: 'guest', online: true },
       participants: [{ id: 'p-1', displayName: 'Ana', role: 'guest', online: true }],
       mode: 'normal',
@@ -417,12 +593,20 @@ describe('WebSocketTransport', () => {
 
     await transport.leaveRoom();
 
-    const joinTor = transport.joinRoom({ roomCode: 'T7R2-M9P4', displayName: 'Ana' });
+    const joinTor = transport.joinRoom({
+      roomCode: 'T7R2-M9P4',
+      displayName: 'Ana',
+      secretKey: TEST_SECRET,
+    });
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(2);
+    });
     sockets[1].open();
     sockets[1].receiveServerMessage({
       type: 'room_joined',
       version: WS_PROTOCOL_VERSION,
       roomCode: 'T7R2-M9P4',
+      roomSessionId: TEST_ROOM_SESSION_ID,
       participant: { id: 'p-2', displayName: 'Ana', role: 'guest', online: true },
       participants: [{ id: 'p-2', displayName: 'Ana', role: 'guest', online: true }],
       mode: 'tor',

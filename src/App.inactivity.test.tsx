@@ -1,11 +1,10 @@
-import { act, render, waitFor, within } from '@testing-library/react';
+import { act, render, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { FakeMediaPort } from './media/FakeMediaPort';
+import { confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
-
-const ROOM_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 
 describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
   afterEach(() => {
@@ -72,14 +71,17 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     // Advance 10 minutes -> both Host and Guest show ~50:00
     await act(async () => {
@@ -143,13 +145,16 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     // At exactly 55m elapsed (< 5m threshold not crossed yet at 05:00): still normal, no banner
     await act(async () => {
@@ -199,16 +204,28 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const hub = new InMemoryTransportHub();
     const hostMedia = new FakeMediaPort();
+    const guestMedia = new FakeMediaPort();
 
     const hostView = render(
       <App transport={hub.createTransport()} mediaPort={hostMedia} initialLocale="pt-br" />,
     );
+    const guestView = render(
+      <App transport={hub.createTransport()} mediaPort={guestMedia} initialLocale="pt-br" />,
+    );
     const host = within(hostView.container);
+    const guest = within(guestView.container);
 
     await user.click(host.getByRole('button', { name: /criar nova sala/i }));
     await waitFor(() => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
+
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
+    await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
+
+    await confirmMutualSas(user, host, guest);
 
     // Advance 50 minutes before starting call
     await act(async () => {
@@ -256,11 +273,6 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const hub = new InMemoryTransportHub();
 
-    let copiedInviteUrl = '';
-    vi.spyOn(navigator.clipboard, 'writeText').mockImplementation(async (text) => {
-      copiedInviteUrl = text;
-    });
-
     const hostMedia = new FakeMediaPort();
     const guestMedia = new FakeMediaPort();
 
@@ -274,12 +286,8 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    await user.click(host.getByRole('button', { name: /compartilhar/i }));
-    await waitFor(() => {
-      expect(copiedInviteUrl).toContain('#k=');
-    });
+    const copiedInviteUrl = await copyHostInviteUrl(user, host);
     const parsedUrl = new URL(copiedInviteUrl);
-    const createdCode = parsedUrl.searchParams.get('room')!;
 
     window.history.replaceState(
       null,
@@ -296,6 +304,8 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     // Exchange sensitive Ephemeral Messages
     await user.type(host.getByLabelText(/^mensagem efêmera$/i), 'Segredo confidencial 1{enter}');
@@ -332,8 +342,9 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
     await user.click(host.getByRole('button', { name: /voltar ao início/i }));
     expect(host.getByRole('heading', { name: /entre ou crie uma sala/i })).toBeInTheDocument();
 
-    // Re-joining the destroyed room code is rejected
-    await user.type(host.getByLabelText(/código da sala/i), createdCode);
+    // Re-joining with the destroyed room's invite is rejected
+    await user.click(host.getByLabelText(/link ou convite da sala/i));
+    await user.paste(copiedInviteUrl);
     await user.click(host.getByRole('button', { name: /entrar na sala/i }));
     await waitFor(() => {
       expect(host.getByRole('alert')).toHaveTextContent(/não encontrada/i);
@@ -399,7 +410,7 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
     const realNow = Date.now.bind(Date);
     const hostStart = realNow();
 
@@ -418,14 +429,17 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
     );
     const guest = within(guestView.container);
 
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
 
-    // Advance to hostStart + 57.4s (Host's last tick at +57.0s saw +59.5s < 60s; Guest's expireTimeout is at +57.5s)
+    await confirmMutualSas(user, host, guest);
+
+    // Advance to hostStart + 57.4s
     const to57400 = hostStart + 57_400 - realNow();
     await act(async () => {
       vi.advanceTimersByTime(to57400);
@@ -433,7 +447,7 @@ describe('PULSO Ticket 05: Inactivity timer and irreversible purge', () => {
     expect(guest.queryByRole('heading', { name: /sala encerrada/i })).not.toBeInTheDocument();
     expect(host.queryByRole('heading', { name: /sala encerrada/i })).not.toBeInTheDocument();
 
-    // Advance 200ms to hostStart + 57.6s -> Guest's expireTimeout fires (Host's next tick isn't until +58.0s)
+    // Advance 200ms to hostStart + 57.6s -> Guest's expireTimeout fires
     await act(async () => {
       vi.advanceTimersByTime(200);
     });

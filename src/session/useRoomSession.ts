@@ -1,10 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createE2eeSession, type E2eeSession } from '../crypto/cipherPort';
-import { buildInviteUrl, parseInviteUrl } from '../domain/inviteLink';
+import {
+  INVITE_SECRET_BYTES,
+  decodeBase64UrlStrict,
+  deriveJoinAuthKey,
+  encodeBase64Url,
+} from '../../shared/joinAuth';
+import { E2EE_SUITE_V2 } from '../../shared/protocol';
+import {
+  E2eeCounterExhaustedError,
+  createE2eeSession,
+  type E2eeInitResult,
+  type E2eeSession,
+} from '../crypto/cipherPort';
+import { buildInviteUrl, parseInviteInput, parseInviteUrl } from '../domain/inviteLink';
 import { normalizeOnionAddress } from '../domain/onionAddress';
-import { formatRoomCode, generateRoomCode, isValidRoomCode } from '../domain/roomCode';
+import { generateRoomCode } from '../domain/roomCode';
 import type {
+  CallSignal,
   ConnectionStatus,
+  E2eeSuite,
   EphemeralMessage,
   IceServerConfig,
   Locale,
@@ -15,6 +29,10 @@ import type {
   RuntimeInfo,
   TransportEvent,
 } from '../domain/types';
+import {
+  parseDecryptedCallSignalPayload,
+  serializeCallSignalPayload,
+} from '../media/callSignalCodec';
 import { createDefaultTransport } from '../transport/createDefaultTransport';
 import type { RoomTransport } from '../transport/RoomTransport';
 import {
@@ -28,29 +46,31 @@ const DEFAULT_DISPLAY_NAME = 'Visitante';
 const TYPING_IDLE_TIMEOUT_MS = 2500;
 const REMOTE_TYPING_TIMEOUT_MS = 4000;
 
-interface Deferred {
-  promise: Promise<void>;
-  resolve: () => void;
-}
+export type E2eeState =
+  | 'waiting_peer'
+  | 'handshaking'
+  | 'awaiting_sas'
+  | 'verified'
+  | 'mitm_blocked';
 
-function createDeferred(): Deferred {
-  let resolve!: () => void;
-  const promise = new Promise<void>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
-}
+export type MitmBlockReason =
+  | 'key_confirm_failed'
+  | 'unsupported_suite'
+  | 'handshake_failed'
+  | 'rekey_init_failed'
+  | 'missing_session_secret'
+  | 'session_init_failed'
+  | 'reconnect_continuity_broken'
+  | 'peer_sas_rejected'
+  | 'rekey_unauthorized'
+  | 'rekey_failed'
+  | 'counter_exhausted'
+  | 'local_sas_rejected';
 
-function generateSecretKey(): string {
-  const bytes = new Uint8Array(32);
+function generateSecretKeyBytes(): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(INVITE_SECRET_BYTES);
   crypto.getRandomValues(bytes);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  const encoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  bytes.fill(0);
-  return encoded;
+  return bytes;
 }
 
 function createMessageId(): string {
@@ -112,13 +132,22 @@ export interface RoomSessionState {
   isHost: boolean;
   sasCode: string | null;
   e2eeReady: boolean;
+  e2eeState: E2eeState;
+  e2eeEpoch: number;
+  mediaRootKey: CryptoKey | null;
+  localSasConfirmed: boolean;
+  peerSasConfirmed: boolean;
   hasLinkSecret: boolean;
   inactivityRemainingMs: number;
   inactivityAlertLevel: InactivityAlertLevel;
   inactivityDurationMs: number;
   createRoom: (displayName?: string, mode?: RoomMode, options?: CreateRoomOptions) => Promise<void>;
-  joinRoom: (rawCode: string, displayName?: string) => Promise<void>;
+  joinRoom: (rawCode: string, displayName?: string, secretKey?: string) => Promise<void>;
   sendMessage: (text: string) => Promise<void>;
+  sendCallSignal: (signal: CallSignal) => Promise<void>;
+  subscribeCallSignals: (listener: (signal: CallSignal) => void) => () => void;
+  confirmSas: () => Promise<void>;
+  rejectSas: () => Promise<void>;
   setTyping: (isTyping: boolean) => void;
   renewActivity: () => Promise<void>;
   leaveRoom: () => Promise<void>;
@@ -128,8 +157,21 @@ export interface RoomSessionState {
 
 interface PendingKeyExchange {
   senderId: string;
+  suite?: E2eeSuite;
   publicKeyJwk: JsonWebKey;
-  hasSecret?: boolean;
+  mlkemEncapsulationKey?: string;
+  mlkemCiphertext?: string;
+}
+
+interface PendingKeyConfirm {
+  senderId: string;
+  epoch: number;
+  macTag: string;
+}
+
+interface PendingSasConfirm {
+  senderId: string;
+  macTag: string;
 }
 
 export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSessionState {
@@ -141,26 +183,42 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
   const e2eeRef = useRef<E2eeSession | null>(null);
   const sessionGenRef = useRef(0);
-  const secretKeyRef = useRef<string | undefined>(undefined);
+  const mountedRef = useRef(false);
+  const effectEpochRef = useRef(0);
+  const secretKeyBytesRef = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const pendingAutoJoinRef = useRef<{
+    sourceUrl?: string;
+    roomCode: string;
+    secretKeyBytes: Uint8Array<ArrayBuffer>;
+    mode: RoomMode;
+    onionAddress: string | null;
+  } | null>(null);
   const roomCodeRef = useRef<string | null>(null);
+  const roomSessionIdRef = useRef<string | null>(null);
   const localParticipantRef = useRef<Participant | null>(null);
+  const peerParticipantIdRef = useRef<string | null>(null);
   const participantsRef = useRef<Map<string, string>>(new Map());
   const defaultDisplayNameRef = useRef(options.defaultDisplayName ?? DEFAULT_DISPLAY_NAME);
   defaultDisplayNameRef.current = options.defaultDisplayName ?? DEFAULT_DISPLAY_NAME;
   const runtimeInfoRef = useRef<RuntimeInfo | undefined>(options.runtimeInfo);
   runtimeInfoRef.current = options.runtimeInfo;
-  const localPubJwkRef = useRef<JsonWebKey | null>(null);
+
+  const localInitRef = useRef<E2eeInitResult | null>(null);
   const peerPresentRef = useRef(false);
   const sentLocalKeyRef = useRef(false);
   const pendingPeerKeyRef = useRef<PendingKeyExchange | null>(null);
-  const handshakeReadyRef = useRef<Deferred | null>(null);
-  const handshakeStartedRef = useRef(false);
-  const sendChainRef = useRef<Promise<void>>(Promise.resolve());
-  const receiveChainRef = useRef<Promise<void>>(Promise.resolve());
-  const pendingOutboundQueueRef = useRef<Array<{ text: string }>>([]);
+  const pendingPeerKeyConfirmRef = useRef<PendingKeyConfirm | null>(null);
+  const pendingPeerSasConfirmRef = useRef<PendingSasConfirm | null>(null);
+  const cryptoChainRef = useRef<Promise<void>>(Promise.resolve());
+  const callSignalListenersRef = useRef<Set<(signal: CallSignal) => void>>(new Set());
+  const e2eeStateRef = useRef<E2eeState>('waiting_peer');
+  const sasRejectInFlightRef = useRef(false);
+
   const autoJoinAttemptedRef = useRef(false);
   const initialInviteModeRef = useRef<RoomMode>('normal');
   const initialOnionRef = useRef<string | null>(null);
+  const roomModeRef = useRef<RoomMode>('normal');
+  const onionAddressRef = useRef<string | null>(null);
   const localIsTypingRef = useRef(false);
   const localTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const remoteTypingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -180,10 +238,33 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
   const [expiryReason, setExpiryReason] = useState<RoomExpiryReason | null>(null);
   const [sasCode, setSasCode] = useState<string | null>(null);
   const [e2eeReady, setE2eeReady] = useState(false);
+  const [e2eeState, setE2eeState] = useState<E2eeState>('waiting_peer');
+  const [e2eeEpoch, setE2eeEpoch] = useState(0);
+  const [localSasConfirmed, setLocalSasConfirmed] = useState(false);
+  const [peerSasConfirmed, setPeerSasConfirmed] = useState(false);
   const [hasLinkSecret, setHasLinkSecret] = useState(false);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [remainingMs, setRemainingMs] = useState<number>(effectiveDurationMs);
   const expiresAtRef = useRef<number | null>(null);
+
+  const setE2eeStateSynced = useCallback((next: E2eeState) => {
+    e2eeStateRef.current = next;
+    setE2eeState(next);
+  }, []);
+
+  const clearSecretKeyBytes = useCallback(() => {
+    if (secretKeyBytesRef.current) {
+      secretKeyBytesRef.current.fill(0);
+      secretKeyBytesRef.current = null;
+    }
+  }, []);
+
+  const clearPendingAutoJoin = useCallback(() => {
+    if (pendingAutoJoinRef.current) {
+      pendingAutoJoinRef.current.secretKeyBytes.fill(0);
+      pendingAutoJoinRef.current = null;
+    }
+  }, []);
 
   const clearTypingTimers = useCallback(() => {
     if (localTypingTimerRef.current) {
@@ -199,18 +280,22 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
 
   const resetCryptoState = useCallback(() => {
     sessionGenRef.current += 1;
-    handshakeReadyRef.current?.resolve();
-    handshakeReadyRef.current = null;
-    handshakeStartedRef.current = false;
-    pendingPeerKeyRef.current = null;
-    localPubJwkRef.current = null;
+    sasRejectInFlightRef.current = false;
+    localInitRef.current = null;
     peerPresentRef.current = false;
     sentLocalKeyRef.current = false;
+    pendingPeerKeyRef.current = null;
+    pendingPeerKeyConfirmRef.current = null;
+    pendingPeerSasConfirmRef.current = null;
     e2eeRef.current?.destroy();
     e2eeRef.current = null;
     setSasCode(null);
     setE2eeReady(false);
-  }, []);
+    setE2eeEpoch(0);
+    setLocalSasConfirmed(false);
+    setPeerSasConfirmed(false);
+    setE2eeStateSynced('waiting_peer');
+  }, [setE2eeStateSynced]);
 
   const wipeVolatileState = useCallback(
     (
@@ -220,13 +305,17 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     ) => {
       clearTypingTimers();
       resetCryptoState();
-      pendingOutboundQueueRef.current = [];
-      secretKeyRef.current = undefined;
+      clearSecretKeyBytes();
+      clearPendingAutoJoin();
       roomCodeRef.current = null;
+      roomSessionIdRef.current = null;
       localParticipantRef.current = null;
+      peerParticipantIdRef.current = null;
       participantsRef.current.clear();
       initialInviteModeRef.current = 'normal';
       initialOnionRef.current = null;
+      roomModeRef.current = 'normal';
+      onionAddressRef.current = null;
 
       setHasLinkSecret(false);
       setRoomCode(null);
@@ -245,98 +334,304 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       setErrorCode(nextError);
       setExpiryReason(nextExpiryReason);
     },
-    [clearTypingTimers, resetCryptoState],
+    [clearPendingAutoJoin, clearSecretKeyBytes, clearTypingTimers, resetCryptoState],
+  );
+
+  const triggerMitmBlocked = useCallback(
+    (reason: MitmBlockReason) => {
+      if (import.meta.env.DEV) {
+        console.warn('[pulso:e2ee] mitm_blocked:', reason);
+      }
+      clearBrowserRoomUrl();
+      wipeVolatileState('error', null, null);
+      setE2eeStateSynced('mitm_blocked');
+      void transport.leaveRoom();
+    },
+    [setE2eeStateSynced, transport, wipeVolatileState],
+  );
+
+  const buildHostInviteUrl = useCallback(
+    (code: string, mode: RoomMode, onion: string | null): string | null => {
+      if (!secretKeyBytesRef.current) return null;
+      const origin =
+        typeof window !== 'undefined' && window.location.origin !== 'null'
+          ? window.location.origin
+          : 'https://pulso.local';
+      return buildInviteUrl({
+        origin,
+        roomCode: code,
+        secretKey: encodeBase64Url(secretKeyBytesRef.current),
+        mode,
+        onionAddress: onion ?? undefined,
+        publicOrigin: runtimeInfoRef.current?.publicOrigin,
+        tunnelActive: runtimeInfoRef.current?.tunnelActive,
+      });
+    },
+    [],
   );
 
   useEffect(() => {
+    mountedRef.current = true;
+    effectEpochRef.current += 1;
+
+    const enqueueCrypto = (fn: () => Promise<void>) => {
+      cryptoChainRef.current = cryptoChainRef.current.then(fn).catch(() => {});
+    };
+
+    const applyPeerSasConfirm = async (
+      session: E2eeSession,
+      gen: number,
+      pending: PendingSasConfirm,
+    ) => {
+      if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+      if (!session.isKeyConfirmed()) {
+        pendingPeerSasConfirmRef.current = pending;
+        return;
+      }
+      const ok = await session.verifyPeerSasConfirm(pending.macTag, pending.senderId);
+      if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+      if (!ok) return;
+
+      setPeerSasConfirmed(true);
+      if (session.isApplicationReady()) {
+        setE2eeStateSynced('verified');
+        setE2eeReady(true);
+      }
+    };
+
+    const applyKeyConfirm = async (
+      session: E2eeSession,
+      gen: number,
+      pending: PendingKeyConfirm,
+    ) => {
+      if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+      if (peerParticipantIdRef.current && pending.senderId !== peerParticipantIdRef.current) {
+        return;
+      }
+      if (pending.epoch === 0 && session.isKeyConfirmed()) {
+        return;
+      }
+      if (pending.epoch === 0 && !session.getPeerParticipantId()) {
+        pendingPeerKeyConfirmRef.current = pending;
+        return;
+      }
+      if (pending.epoch > 0 && !session.isRekeyPending()) {
+        pendingPeerKeyConfirmRef.current = pending;
+        return;
+      }
+
+      try {
+        const unlockedSas = await session.verifyKeyConfirm(pending.epoch, pending.macTag);
+        if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+
+        if (pending.epoch === 0) {
+          setSasCode(unlockedSas);
+          setE2eeEpoch(0);
+          setE2eeStateSynced('awaiting_sas');
+
+          if (pendingPeerSasConfirmRef.current) {
+            const pendingSas = pendingPeerSasConfirmRef.current;
+            pendingPeerSasConfirmRef.current = null;
+            await applyPeerSasConfirm(session, gen, pendingSas);
+          }
+        } else {
+          setE2eeEpoch(session.getEpoch());
+          setE2eeStateSynced('verified');
+          setE2eeReady(true);
+        }
+      } catch {
+        if (sessionGenRef.current === gen && e2eeRef.current === session) {
+          triggerMitmBlocked('key_confirm_failed');
+        }
+      }
+    };
+
+    const flushPendingKeyConfirm = async (
+      session: E2eeSession,
+      gen: number,
+      expectedEpoch: number,
+    ) => {
+      if (pendingPeerKeyConfirmRef.current?.epoch === expectedEpoch) {
+        const pendingKc = pendingPeerKeyConfirmRef.current;
+        pendingPeerKeyConfirmRef.current = null;
+        await applyKeyConfirm(session, gen, pendingKc);
+      }
+    };
+
     const finalizeHandshake = async (
       session: E2eeSession,
       gen: number,
       peerKey: PendingKeyExchange,
     ) => {
-      if (handshakeStartedRef.current || sessionGenRef.current !== gen) return;
-      handshakeStartedRef.current = true;
+      if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+      if (peerKey.suite !== E2EE_SUITE_V2) {
+        triggerMitmBlocked('unsupported_suite');
+        return;
+      }
 
-      const isLocalHost = localParticipantRef.current?.role === 'host';
-      const useSecretKey = !(isLocalHost && peerKey.hasSecret === false);
+      peerParticipantIdRef.current = peerKey.senderId;
+      setE2eeStateSynced('handshaking');
 
       try {
-        const derivedSas = await session.completeKeyExchange(peerKey.publicKeyJwk, {
-          useSecretKey,
+        const result = await session.completeKeyExchange({
+          peerParticipantId: peerKey.senderId,
+          suite: peerKey.suite,
+          publicKeyJwk: peerKey.publicKeyJwk,
+          mlkemEncapsulationKey: peerKey.mlkemEncapsulationKey,
+          mlkemCiphertext: peerKey.mlkemCiphertext,
         });
         if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
 
-        setHasLinkSecret(useSecretKey && Boolean(secretKeyRef.current));
-        setSasCode(derivedSas);
-        setE2eeReady(true);
-        handshakeReadyRef.current?.resolve();
-
-        const queued = pendingOutboundQueueRef.current.splice(0);
-        if (queued.length > 0) {
-          sendChainRef.current = sendChainRef.current
-            .then(async () => {
-              for (const item of queued) {
-                if (
-                  sessionGenRef.current !== gen ||
-                  e2eeRef.current !== session ||
-                  !session.isReady()
-                ) {
-                  break;
-                }
-                const currentCode = roomCodeRef.current;
-                const sender = localParticipantRef.current;
-                if (!currentCode || !sender) break;
-
-                const envelope = await session.encrypt(item.text, {
-                  roomCode: currentCode,
-                  senderId: sender.id,
-                  senderRole: sender.role,
-                });
-                if (sessionGenRef.current !== gen) break;
-
-                await transport.sendEncryptedMessage(envelope);
-                await transport.notifyActivity();
-              }
-            })
-            .catch(() => {});
+        if (localParticipantRef.current?.role === 'guest') {
+          clearSecretKeyBytes();
+          setInviteUrl(null);
         }
+
+        if (result.responseKeyExchange) {
+          await transport.sendKeyExchange(result.responseKeyExchange.publicKeyJwk, {
+            suite: result.responseKeyExchange.suite,
+            mlkemCiphertext: result.responseKeyExchange.mlkemCiphertext,
+          });
+        }
+
+        await transport.sendKeyConfirm?.({
+          epoch: result.epoch,
+          macTag: result.keyConfirmMacTag,
+        });
+
+        await flushPendingKeyConfirm(session, gen, 0);
       } catch {
-        handshakeStartedRef.current = false;
+        if (sessionGenRef.current === gen && e2eeRef.current === session) {
+          triggerMitmBlocked('handshake_failed');
+        }
       }
     };
 
-    const startE2eeSession = (code: string, participant: Participant, hasPeer: boolean) => {
+    const triggerHostRekey = (session: E2eeSession, gen: number) => {
+      enqueueCrypto(async () => {
+        if (
+          sessionGenRef.current !== gen ||
+          e2eeRef.current !== session ||
+          !session.isSasVerified() ||
+          session.isRekeyPending() ||
+          localParticipantRef.current?.role !== 'host'
+        ) {
+          return;
+        }
+        try {
+          const rekeyMsg = await session.initiateRekey();
+          if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+          await transport.sendRekeyExchange?.({
+            suite: rekeyMsg.suite,
+            epoch: rekeyMsg.epoch,
+            rekeyNonce: rekeyMsg.rekeyNonce,
+            publicKeyJwk: rekeyMsg.publicKeyJwk,
+            mlkemEncapsulationKey: rekeyMsg.mlkemEncapsulationKey,
+            authTag: rekeyMsg.authTag,
+          });
+        } catch {
+          if (sessionGenRef.current === gen && e2eeRef.current === session) {
+            triggerMitmBlocked('rekey_init_failed');
+          }
+        }
+      });
+    };
+
+    const startE2eeSession = (
+      code: string,
+      roomSessionId: string | undefined,
+      participant: Participant,
+      peer: Participant | null,
+    ) => {
       resetCryptoState();
+      const secretBytes = secretKeyBytesRef.current;
+      if (!roomSessionId || !secretBytes) {
+        triggerMitmBlocked('missing_session_secret');
+        return;
+      }
+
       const gen = sessionGenRef.current;
       const session = createE2eeSession({
         role: participant.role,
         roomCode: code,
-        secretKey: secretKeyRef.current,
+        roomSessionId,
+        localParticipantId: participant.id,
+        secretKey: secretBytes,
       });
       e2eeRef.current = session;
-      handshakeReadyRef.current = createDeferred();
-      peerPresentRef.current = hasPeer;
-      setHasLinkSecret(Boolean(secretKeyRef.current));
+      peerPresentRef.current = peer !== null;
+      peerParticipantIdRef.current = peer?.id ?? null;
+      setHasLinkSecret(true);
+      setE2eeStateSynced(peer ? 'handshaking' : 'waiting_peer');
 
-      void session.init().then((pubJwk) => {
+      enqueueCrypto(async () => {
         if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
-        localPubJwkRef.current = pubJwk;
+        try {
+          const initRes = await session.init();
+          if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+          localInitRef.current = initRes;
 
-        if (peerPresentRef.current && !sentLocalKeyRef.current) {
-          sentLocalKeyRef.current = true;
-          void transport.sendKeyExchange(pubJwk, {
-            hasSecret: Boolean(secretKeyRef.current),
-          });
-        }
+          if (participant.role === 'host' && peerPresentRef.current && !sentLocalKeyRef.current) {
+            sentLocalKeyRef.current = true;
+            await transport.sendKeyExchange(initRes.publicKeyJwk, {
+              suite: initRes.suite,
+              mlkemEncapsulationKey: initRes.mlkemEncapsulationKey,
+            });
+          }
 
-        if (pendingPeerKeyRef.current) {
-          const pending = pendingPeerKeyRef.current;
-          pendingPeerKeyRef.current = null;
-          void finalizeHandshake(session, gen, pending);
+          if (pendingPeerKeyRef.current) {
+            const pending = pendingPeerKeyRef.current;
+            pendingPeerKeyRef.current = null;
+            await finalizeHandshake(session, gen, pending);
+          }
+        } catch {
+          if (sessionGenRef.current === gen && e2eeRef.current === session) {
+            triggerMitmBlocked('session_init_failed');
+          }
         }
-      }).catch(() => {
-        // Session may be destroyed before key generation completes on room exit/expiry
       });
+    };
+
+    const handleReconnectContinuity = (params: {
+      peer: Participant | null;
+      sameRoomSession: boolean;
+      samePeer: boolean;
+      code: string | null;
+      roomSessionId: string | null;
+      local: Participant | null;
+    }) => {
+      const existingSession = e2eeRef.current;
+      const wasVerified = Boolean(existingSession?.isSasVerified());
+
+      if (
+        peerParticipantIdRef.current !== null &&
+        (!params.sameRoomSession || !params.samePeer || !wasVerified)
+      ) {
+        if (
+          params.sameRoomSession &&
+          params.local?.role === 'host' &&
+          params.peer &&
+          params.code &&
+          params.roomSessionId &&
+          secretKeyBytesRef.current
+        ) {
+          setMessages([]);
+          startE2eeSession(params.code, params.roomSessionId, params.local, params.peer);
+        } else {
+          triggerMitmBlocked('reconnect_continuity_broken');
+        }
+        return;
+      }
+
+      if (
+        params.local?.role === 'host' &&
+        params.peer?.online &&
+        existingSession &&
+        existingSession.isSasVerified() &&
+        !existingSession.isRekeyPending()
+      ) {
+        triggerHostRekey(existingSession, sessionGenRef.current);
+      }
     };
 
     const syncParticipantsMap = (
@@ -358,8 +653,8 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     const unsubscribe = transport.subscribe((event: TransportEvent) => {
       switch (event.type) {
         case 'room_joined': {
-          pendingOutboundQueueRef.current = [];
           roomCodeRef.current = event.roomCode;
+          roomSessionIdRef.current = event.roomSessionId ?? null;
           localParticipantRef.current = event.participant;
           syncParticipantsMap(event.participants, event.participant, true);
 
@@ -369,26 +664,19 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
             effectiveMode === 'tor'
               ? (event.onionAddress ?? initialOnionRef.current ?? null)
               : null;
+          const peer =
+            event.participants.find((p) => p.id !== event.participant.id) ?? null;
 
-          const origin =
-            typeof window !== 'undefined' && window.location.origin !== 'null'
-              ? window.location.origin
-              : 'https://pulso.local';
-
+          roomModeRef.current = effectiveMode;
+          onionAddressRef.current = effectiveOnion;
           setRoomCode(event.roomCode);
           setRoomMode(effectiveMode);
           setOnionAddress(effectiveOnion);
           setIceServers(effectiveMode === 'tor' ? [] : (event.iceServers ?? []));
           setInviteUrl(
-            buildInviteUrl({
-              origin,
-              roomCode: event.roomCode,
-              secretKey: secretKeyRef.current,
-              mode: effectiveMode,
-              onionAddress: effectiveOnion ?? undefined,
-              publicOrigin: runtimeInfoRef.current?.publicOrigin,
-              tunnelActive: runtimeInfoRef.current?.tunnelActive,
-            }),
+            event.participant.role === 'host' && event.participants.length < 2
+              ? buildHostInviteUrl(event.roomCode, effectiveMode, effectiveOnion)
+              : null,
           );
           setLocalParticipant(event.participant);
           setParticipants(event.participants);
@@ -400,28 +688,44 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           setRemainingMs(computeRemainingMs(event.expiresAt));
           setStatus(event.participants.length >= 2 ? 'connected' : 'waiting');
 
-          startE2eeSession(
-            event.roomCode,
-            event.participant,
-            event.participants.length >= 2,
-          );
+          startE2eeSession(event.roomCode, event.roomSessionId, event.participant, peer);
           break;
         }
         case 'participant_joined': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
           syncParticipantsMap(event.participants, event.participant);
           setParticipants(event.participants);
           setStatus('connected');
+          setInviteUrl(null);
           peerPresentRef.current = true;
 
-          if (localPubJwkRef.current) {
-            sentLocalKeyRef.current = true;
-            void transport.sendKeyExchange(localPubJwkRef.current, {
-              hasSecret: Boolean(secretKeyRef.current),
+          const peer =
+            event.participant.id !== localParticipantRef.current?.id
+              ? event.participant
+              : (event.participants.find((p) => p.id !== localParticipantRef.current?.id) ?? null);
+          if (peer) {
+            peerParticipantIdRef.current = peer.id;
+          }
+
+          const session = e2eeRef.current;
+          const gen = sessionGenRef.current;
+          if (session && localParticipantRef.current?.role === 'host') {
+            setE2eeStateSynced('handshaking');
+            enqueueCrypto(async () => {
+              if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+              if (localInitRef.current && !sentLocalKeyRef.current) {
+                sentLocalKeyRef.current = true;
+                await transport.sendKeyExchange(localInitRef.current.publicKeyJwk, {
+                  suite: localInitRef.current.suite,
+                  mlkemEncapsulationKey: localInitRef.current.mlkemEncapsulationKey,
+                });
+              }
             });
           }
           break;
         }
         case 'participant_left': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
           if (remoteTypingTimerRef.current) {
             clearTimeout(remoteTypingTimerRef.current);
             remoteTypingTimerRef.current = null;
@@ -431,39 +735,183 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           setStatus(event.participants.length >= 2 ? 'connected' : 'waiting');
 
           const code = roomCodeRef.current;
+          const sid = roomSessionIdRef.current;
           const local = localParticipantRef.current;
           if (event.participants.length < 2 && code && local) {
-            startE2eeSession(code, local, false);
+            const handleLeft = () => {
+              if (e2eeStateRef.current === 'mitm_blocked') return;
+              peerParticipantIdRef.current = null;
+              if (local.role === 'host') {
+                setInviteUrl(
+                  buildHostInviteUrl(code, roomModeRef.current, onionAddressRef.current),
+                );
+              }
+              startE2eeSession(code, sid ?? undefined, local, null);
+            };
+            if (sasRejectInFlightRef.current) {
+              enqueueCrypto(async () => handleLeft());
+            } else {
+              handleLeft();
+            }
           }
           break;
         }
         case 'key_exchange': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
           if (event.senderId === localParticipantRef.current?.id) {
             return;
           }
           peerPresentRef.current = true;
+          setInviteUrl(null);
 
           const session = e2eeRef.current;
           const gen = sessionGenRef.current;
           const payload: PendingKeyExchange = {
             senderId: event.senderId,
+            suite: event.suite,
             publicKeyJwk: event.publicKeyJwk,
-            hasSecret: event.hasSecret,
+            mlkemEncapsulationKey: event.mlkemEncapsulationKey,
+            mlkemCiphertext: event.mlkemCiphertext,
           };
 
-          if (!session || !localPubJwkRef.current) {
+          if (!session) {
             pendingPeerKeyRef.current = payload;
             return;
           }
 
-          if (!sentLocalKeyRef.current) {
-            sentLocalKeyRef.current = true;
-            void transport.sendKeyExchange(localPubJwkRef.current, {
-              hasSecret: Boolean(secretKeyRef.current),
-            });
-          }
+          enqueueCrypto(async () => {
+            if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+            await finalizeHandshake(session, gen, payload);
+          });
+          break;
+        }
+        case 'key_confirm': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
+          if (event.senderId === localParticipantRef.current?.id) return;
+          const session = e2eeRef.current;
+          const gen = sessionGenRef.current;
+          if (!session) return;
 
-          void finalizeHandshake(session, gen, payload);
+          const pending: PendingKeyConfirm = {
+            senderId: event.senderId,
+            epoch: event.epoch,
+            macTag: event.macTag,
+          };
+          enqueueCrypto(() => applyKeyConfirm(session, gen, pending));
+          break;
+        }
+        case 'sas_confirm': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
+          if (event.senderId === localParticipantRef.current?.id) return;
+          const session = e2eeRef.current;
+          const gen = sessionGenRef.current;
+          if (!session) return;
+
+          enqueueCrypto(() =>
+            applyPeerSasConfirm(session, gen, {
+              senderId: event.senderId,
+              macTag: event.macTag,
+            }),
+          );
+          break;
+        }
+        case 'sas_reject': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
+          if (event.senderId === localParticipantRef.current?.id) return;
+          if (
+            peerParticipantIdRef.current &&
+            event.senderId !== peerParticipantIdRef.current
+          ) {
+            return;
+          }
+          const session = e2eeRef.current;
+          const gen = sessionGenRef.current;
+          if (!session) return;
+
+          sasRejectInFlightRef.current = true;
+          enqueueCrypto(async () => {
+            try {
+              if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+              if (session.isKeyConfirmed()) {
+                const verifiedReject =
+                  typeof event.macTag === 'string' &&
+                  (await session.verifyPeerSasReject(event.macTag, event.senderId));
+                if (!verifiedReject) return;
+              }
+              if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+              triggerMitmBlocked('peer_sas_rejected');
+            } finally {
+              sasRejectInFlightRef.current = false;
+            }
+          });
+          break;
+        }
+        case 'rekey_exchange': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
+          if (event.senderId === localParticipantRef.current?.id) return;
+          const session = e2eeRef.current;
+          const gen = sessionGenRef.current;
+          if (!session) return;
+
+          enqueueCrypto(async () => {
+            if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+            if (
+              !session.isSasVerified() ||
+              (peerParticipantIdRef.current && event.senderId !== peerParticipantIdRef.current)
+            ) {
+              triggerMitmBlocked('rekey_unauthorized');
+              return;
+            }
+            try {
+              if (localParticipantRef.current?.role === 'guest') {
+                const res = await session.respondToRekey({
+                  senderId: event.senderId,
+                  suite: event.suite,
+                  epoch: event.epoch,
+                  rekeyNonce: event.rekeyNonce,
+                  publicKeyJwk: event.publicKeyJwk,
+                  mlkemEncapsulationKey: event.mlkemEncapsulationKey,
+                  mlkemCiphertext: event.mlkemCiphertext,
+                  authTag: event.authTag,
+                });
+                if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+                await transport.sendRekeyExchange?.({
+                  suite: res.responseRekeyExchange.suite,
+                  epoch: res.responseRekeyExchange.epoch,
+                  rekeyNonce: res.responseRekeyExchange.rekeyNonce,
+                  publicKeyJwk: res.responseRekeyExchange.publicKeyJwk,
+                  mlkemCiphertext: res.responseRekeyExchange.mlkemCiphertext,
+                  authTag: res.responseRekeyExchange.authTag,
+                });
+                await transport.sendKeyConfirm?.({
+                  epoch: res.epoch,
+                  macTag: res.keyConfirmMacTag,
+                });
+                await flushPendingKeyConfirm(session, gen, res.epoch);
+              } else {
+                const res = await session.completeRekey({
+                  senderId: event.senderId,
+                  suite: event.suite,
+                  epoch: event.epoch,
+                  rekeyNonce: event.rekeyNonce,
+                  publicKeyJwk: event.publicKeyJwk,
+                  mlkemEncapsulationKey: event.mlkemEncapsulationKey,
+                  mlkemCiphertext: event.mlkemCiphertext,
+                  authTag: event.authTag,
+                });
+                if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+                await transport.sendKeyConfirm?.({
+                  epoch: res.epoch,
+                  macTag: res.keyConfirmMacTag,
+                });
+                await flushPendingKeyConfirm(session, gen, res.epoch);
+              }
+            } catch {
+              if (sessionGenRef.current === gen && e2eeRef.current === session) {
+                triggerMitmBlocked('rekey_failed');
+              }
+            }
+          });
           break;
         }
         case 'typing': {
@@ -482,19 +930,23 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           break;
         }
         case 'encrypted_message': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
           const session = e2eeRef.current;
           const gen = sessionGenRef.current;
-          const handshake = handshakeReadyRef.current;
           if (!session) return;
 
-          receiveChainRef.current = receiveChainRef.current.then(async () => {
-            if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
-            await handshake?.promise;
-            if (sessionGenRef.current !== gen || !session.isReady()) return;
+          enqueueCrypto(async () => {
+            if (
+              sessionGenRef.current !== gen ||
+              e2eeRef.current !== session ||
+              !session.isApplicationReady()
+            ) {
+              return;
+            }
 
             try {
               const plaintext = await session.decrypt(event.envelope);
-              if (sessionGenRef.current !== gen) return;
+              if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
               const resolvedSenderName =
                 participantsRef.current.get(event.envelope.senderId) ??
                 defaultDisplayNameRef.current;
@@ -512,6 +964,48 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
               setMessages((prev) => [...prev, incoming]);
             } catch {
               // Drop envelopes that fail decryption, GCM auth, or anti-replay checks
+            }
+          });
+          break;
+        }
+        case 'call_signal': {
+          if (roomModeRef.current === 'tor' || e2eeStateRef.current !== 'verified') {
+            return;
+          }
+          const session = e2eeRef.current;
+          const gen = sessionGenRef.current;
+          if (!session) return;
+
+          enqueueCrypto(async () => {
+            if (
+              sessionGenRef.current !== gen ||
+              e2eeRef.current !== session ||
+              roomModeRef.current === 'tor' ||
+              e2eeStateRef.current !== 'verified' ||
+              !session.isApplicationReady()
+            ) {
+              return;
+            }
+            if (
+              !peerParticipantIdRef.current ||
+              event.envelope.senderId !== peerParticipantIdRef.current
+            ) {
+              return;
+            }
+
+            try {
+              const plaintext = await session.decryptSignal(event.envelope);
+              if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+              const parsedSignal = parseDecryptedCallSignalPayload(
+                plaintext,
+                event.envelope.senderId,
+              );
+              if (!parsedSignal) return;
+              for (const listener of callSignalListenersRef.current) {
+                listener(parsedSignal);
+              }
+            } catch {
+              // Drop call_signal envelopes that fail decryption, GCM auth, or anti-replay checks
             }
           });
           break;
@@ -535,6 +1029,14 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           break;
         }
         case 'reconnected': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
+          const nextRoomSessionId = event.roomSessionId ?? null;
+          const peer =
+            event.participants.find((p) => p.id !== event.participant.id) ?? null;
+          const sameRoomSession =
+            roomSessionIdRef.current !== null && nextRoomSessionId === roomSessionIdRef.current;
+          const samePeer = !peer || peer.id === peerParticipantIdRef.current;
+
           roomCodeRef.current = event.roomCode;
           localParticipantRef.current = event.participant;
           syncParticipantsMap(event.participants, event.participant);
@@ -547,9 +1049,19 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
           setExpiresAt(event.expiresAt);
           setRemainingMs(computeRemainingMs(event.expiresAt));
           setStatus(event.participants.length >= 2 ? 'connected' : 'waiting');
+
+          handleReconnectContinuity({
+            peer,
+            sameRoomSession,
+            samePeer,
+            code: event.roomCode,
+            roomSessionId: nextRoomSessionId,
+            local: event.participant,
+          });
           break;
         }
         case 'participant_reconnected': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
           syncParticipantsMap(event.participants);
           peerPresentRef.current = event.participants.length >= 2;
           setParticipants(event.participants);
@@ -560,19 +1072,45 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
                 ? 'connected'
                 : 'waiting',
           );
+
+          const peer =
+            event.participant.id !== localParticipantRef.current?.id
+              ? event.participant
+              : (event.participants.find((p) => p.id !== localParticipantRef.current?.id) ?? null);
+          const samePeer = peer !== null && peer.id === peerParticipantIdRef.current;
+
+          handleReconnectContinuity({
+            peer,
+            sameRoomSession: true,
+            samePeer,
+            code: roomCodeRef.current,
+            roomSessionId: roomSessionIdRef.current,
+            local: localParticipantRef.current,
+          });
           break;
         }
         case 'room_expired': {
-          clearBrowserRoomUrl();
-          wipeVolatileState('expired', 'room_expired', event.reason ?? 'inactivity');
+          if (e2eeStateRef.current === 'mitm_blocked') return;
+          const handleExpired = () => {
+            if (e2eeStateRef.current === 'mitm_blocked') return;
+            clearBrowserRoomUrl();
+            wipeVolatileState('expired', 'room_expired', event.reason ?? 'inactivity');
+          };
+          if (sasRejectInFlightRef.current) {
+            enqueueCrypto(async () => handleExpired());
+          } else {
+            handleExpired();
+          }
           break;
         }
         case 'room_error': {
+          if (e2eeStateRef.current === 'mitm_blocked') return;
           const isNonFatalInRoom =
             Boolean(roomCodeRef.current && localParticipantRef.current) &&
             (event.code === 'rate_limited' ||
               event.code === 'payload_too_large' ||
-              event.code === 'server_at_capacity');
+              event.code === 'server_at_capacity' ||
+              event.code === 'tor_video_blocked');
           if (isNonFatalInRoom) {
             setErrorCode(event.code);
             break;
@@ -585,26 +1123,50 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     });
 
     return () => {
+      mountedRef.current = false;
+      effectEpochRef.current += 1;
       unsubscribe();
       clearTypingTimers();
       resetCryptoState();
-      pendingOutboundQueueRef.current = [];
-      secretKeyRef.current = undefined;
+      clearSecretKeyBytes();
       roomCodeRef.current = null;
+      roomSessionIdRef.current = null;
       localParticipantRef.current = null;
+      peerParticipantIdRef.current = null;
       participantsRef.current.clear();
       void transport.leaveRoom();
+      queueMicrotask(() => {
+        if (!mountedRef.current) {
+          clearPendingAutoJoin();
+        }
+      });
     };
-  }, [clearTypingTimers, resetCryptoState, transport, wipeVolatileState]);
+  }, [
+    buildHostInviteUrl,
+    clearPendingAutoJoin,
+    clearSecretKeyBytes,
+    clearTypingTimers,
+    resetCryptoState,
+    setE2eeStateSynced,
+    transport,
+    triggerMitmBlocked,
+    wipeVolatileState,
+  ]);
 
   const createRoom = useCallback(
     async (displayName?: string, mode: RoomMode = 'normal', createOptions?: CreateRoomOptions) => {
+      const opEpoch = effectEpochRef.current;
+      clearPendingAutoJoin();
+      clearBrowserRoomUrl();
       const effectiveMode = createOptions?.mode ?? mode;
       const fallbackName = options.defaultDisplayName ?? DEFAULT_DISPLAY_NAME;
       const cleanName = displayName?.trim() || fallbackName;
       const code = generateRoomCode();
-      secretKeyRef.current = generateSecretKey();
+      clearSecretKeyBytes();
+      const secretBytes = generateSecretKeyBytes();
+      secretKeyBytesRef.current = secretBytes;
       initialInviteModeRef.current = effectiveMode;
+      setE2eeStateSynced('waiting_peer');
 
       let resolvedOnion: string | undefined;
       if (effectiveMode === 'tor') {
@@ -627,37 +1189,95 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
       setErrorCode(null);
       setStatus('connecting');
 
+      const joinAuthKey = await deriveJoinAuthKey(secretBytes, code);
+      if (!mountedRef.current || effectEpochRef.current !== opEpoch) {
+        return;
+      }
+
       await transport.createRoom({
         roomCode: code,
         displayName: cleanName,
         mode: effectiveMode,
+        joinAuthKey,
         onionAddress: resolvedOnion,
         inactivityDurationMs: options.inactivityDurationMs,
       });
     },
-    [options.defaultDisplayName, options.inactivityDurationMs, options.runtimeInfo?.onionAddress, transport],
+    [
+      clearPendingAutoJoin,
+      clearSecretKeyBytes,
+      options.defaultDisplayName,
+      options.inactivityDurationMs,
+      options.runtimeInfo?.onionAddress,
+      setE2eeStateSynced,
+      transport,
+    ],
   );
 
   const joinRoom = useCallback(
-    async (rawCode: string, displayName?: string) => {
-      if (!isValidRoomCode(rawCode)) {
+    async (rawInput: string, displayName?: string, secretKeyOverride?: string) => {
+      const opEpoch = effectEpochRef.current;
+      clearBrowserRoomUrl();
+      const parsed = parseInviteInput(rawInput);
+      if (!parsed) {
+        clearPendingAutoJoin();
+        clearSecretKeyBytes();
         setErrorCode('invalid_code');
+        setStatus('error');
+        return;
+      }
+
+      const candidateSecret = secretKeyOverride ?? parsed.secretKey;
+      if (candidateSecret !== undefined) {
+        const decoded = decodeBase64UrlStrict(candidateSecret, INVITE_SECRET_BYTES);
+        if (!decoded) {
+          clearPendingAutoJoin();
+          clearSecretKeyBytes();
+          setErrorCode('invalid_invite');
+          setStatus('error');
+          return;
+        }
+        clearSecretKeyBytes();
+        secretKeyBytesRef.current = decoded;
+        if (parsed.source === 'url') {
+          initialInviteModeRef.current = parsed.mode;
+          initialOnionRef.current = parsed.onionAddress ?? null;
+          setRoomMode(parsed.mode);
+          setOnionAddress(parsed.onionAddress ?? null);
+        }
+      } else if (!secretKeyBytesRef.current) {
+        clearPendingAutoJoin();
+        clearSecretKeyBytes();
+        setErrorCode('invalid_invite');
         setStatus('error');
         return;
       }
 
       const fallbackName = options.defaultDisplayName ?? DEFAULT_DISPLAY_NAME;
       const cleanName = displayName?.trim() || fallbackName;
-      const formatted = formatRoomCode(rawCode);
+      setE2eeStateSynced('waiting_peer');
       setErrorCode(null);
       setStatus('connecting');
 
+      const joinAuthKey = await deriveJoinAuthKey(secretKeyBytesRef.current, parsed.roomCode);
+      if (!mountedRef.current || effectEpochRef.current !== opEpoch) {
+        return;
+      }
+      clearPendingAutoJoin();
+
       await transport.joinRoom({
-        roomCode: formatted,
+        roomCode: parsed.roomCode,
         displayName: cleanName,
+        joinAuthKey,
       });
     },
-    [options.defaultDisplayName, transport],
+    [
+      clearPendingAutoJoin,
+      clearSecretKeyBytes,
+      options.defaultDisplayName,
+      setE2eeStateSynced,
+      transport,
+    ],
   );
 
   const joinRoomRef = useRef(joinRoom);
@@ -667,54 +1287,83 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     if (autoJoinAttemptedRef.current) return;
     autoJoinAttemptedRef.current = true;
 
-    const urlToParse =
-      options.initialUrl ??
-      (typeof window !== 'undefined' ? window.location.href : undefined);
+    let pending = pendingAutoJoinRef.current;
+    if (pending && pending.sourceUrl !== options.initialUrl) {
+      clearPendingAutoJoin();
+      pending = null;
+    }
 
-    if (!urlToParse) return;
-    const parsed = parseInviteUrl(urlToParse);
-    if (!parsed) return;
+    if (!pending) {
+      const urlToParse =
+        options.initialUrl ??
+        (typeof window !== 'undefined' ? window.location.href : undefined);
 
-    secretKeyRef.current = parsed.secretKey;
-    initialInviteModeRef.current = parsed.mode;
-    initialOnionRef.current = parsed.onionAddress ?? null;
-    setRoomMode(parsed.mode);
-    setOnionAddress(parsed.onionAddress ?? null);
-    void joinRoomRef.current(parsed.roomCode);
+      if (!urlToParse) return;
+      const parsed = parseInviteUrl(urlToParse);
+      if (!parsed) return;
+
+      clearBrowserRoomUrl();
+
+      const decodedSecret = parsed.secretKey
+        ? decodeBase64UrlStrict(parsed.secretKey, INVITE_SECRET_BYTES)
+        : null;
+      if (!decodedSecret) {
+        clearSecretKeyBytes();
+        setErrorCode('invalid_invite');
+        setStatus('error');
+        return;
+      }
+
+      pending = {
+        sourceUrl: options.initialUrl,
+        roomCode: parsed.roomCode,
+        secretKeyBytes: decodedSecret,
+        mode: parsed.mode,
+        onionAddress: parsed.onionAddress ?? null,
+      };
+      pendingAutoJoinRef.current = pending;
+    }
+
+    clearSecretKeyBytes();
+    secretKeyBytesRef.current = new Uint8Array(pending.secretKeyBytes);
+    initialInviteModeRef.current = pending.mode;
+    initialOnionRef.current = pending.onionAddress;
+    setRoomMode(pending.mode);
+    setOnionAddress(pending.onionAddress);
+    void joinRoomRef.current(pending.roomCode);
 
     return () => {
       autoJoinAttemptedRef.current = false;
     };
-  }, [options.initialUrl]);
+  }, [clearPendingAutoJoin, clearSecretKeyBytes, options.initialUrl]);
 
   useEffect(() => {
     if (!roomCode) return;
-    const origin =
-      typeof window !== 'undefined' && window.location.origin !== 'null'
-        ? window.location.origin
-        : 'https://pulso.local';
-    setInviteUrl(
-      buildInviteUrl({
-        origin,
-        roomCode,
-        secretKey: secretKeyRef.current,
-        mode: roomMode,
-        onionAddress: onionAddress ?? undefined,
-        publicOrigin: options.runtimeInfo?.publicOrigin,
-        tunnelActive: options.runtimeInfo?.tunnelActive,
-      }),
-    );
+    if (
+      localParticipant?.role !== 'host' ||
+      participants.length >= 2 ||
+      e2eeState === 'mitm_blocked' ||
+      !secretKeyBytesRef.current
+    ) {
+      setInviteUrl(null);
+      return;
+    }
+    setInviteUrl(buildHostInviteUrl(roomCode, roomMode, onionAddress));
   }, [
+    buildHostInviteUrl,
+    e2eeState,
+    localParticipant?.role,
+    onionAddress,
+    participants.length,
     roomCode,
     roomMode,
-    onionAddress,
     options.runtimeInfo?.publicOrigin,
     options.runtimeInfo?.tunnelActive,
   ]);
 
   const setTyping = useCallback(
     (isTyping: boolean) => {
-      if (!roomCodeRef.current) return;
+      if (!roomCodeRef.current || e2eeStateRef.current !== 'verified') return;
 
       if (localTypingTimerRef.current) {
         clearTimeout(localTypingTimerRef.current);
@@ -741,46 +1390,100 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     [transport],
   );
 
-  const sendMessage = useCallback(
-    async (rawText: string) => {
-      const text = rawText.trim();
+  const handleCounterExhausted = useCallback(
+    async (session: E2eeSession, sender: Participant) => {
+      if (sender.role === 'host' && !session.isRekeyPending()) {
+        try {
+          const rekeyMsg = await session.initiateRekey();
+          await transport.sendRekeyExchange?.({
+            suite: rekeyMsg.suite,
+            epoch: rekeyMsg.epoch,
+            rekeyNonce: rekeyMsg.rekeyNonce,
+            publicKeyJwk: rekeyMsg.publicKeyJwk,
+            mlkemEncapsulationKey: rekeyMsg.mlkemEncapsulationKey,
+            authTag: rekeyMsg.authTag,
+          });
+          return;
+        } catch {
+          // Fall through to fail-closed
+        }
+      }
+      triggerMitmBlocked('counter_exhausted');
+    },
+    [transport, triggerMitmBlocked],
+  );
+
+  const runEncryptedAction = useCallback(
+    async (
+      blockInTorMode: boolean,
+      action: (ctx: {
+        session: E2eeSession;
+        gen: number;
+        roomCode: string;
+        sender: Participant;
+      }) => Promise<void>,
+    ) => {
+      if (blockInTorMode && (roomModeRef.current === 'tor' || e2eeStateRef.current !== 'verified')) {
+        return;
+      }
       const session = e2eeRef.current;
       const gen = sessionGenRef.current;
       const currentCode = roomCodeRef.current;
       const sender = localParticipantRef.current;
 
-      if (!text || !session || !currentCode || !sender) {
+      if (!session || !currentCode || !sender || !session.isApplicationReady()) {
+        return;
+      }
+
+      const task = cryptoChainRef.current.then(async () => {
+        if (
+          sessionGenRef.current !== gen ||
+          e2eeRef.current !== session ||
+          !session.isApplicationReady()
+        ) {
+          return;
+        }
+        if (
+          blockInTorMode &&
+          (roomModeRef.current === 'tor' || e2eeStateRef.current !== 'verified')
+        ) {
+          return;
+        }
+
+        try {
+          await action({ session, gen, roomCode: currentCode, sender });
+        } catch (err) {
+          if (err instanceof E2eeCounterExhaustedError) {
+            await handleCounterExhausted(session, sender);
+          }
+        }
+      });
+
+      cryptoChainRef.current = task.catch(() => {});
+      await task;
+    },
+    [handleCounterExhausted],
+  );
+
+  const sendMessage = useCallback(
+    async (rawText: string) => {
+      const text = rawText.trim();
+      if (!text) return;
+
+      const session = e2eeRef.current;
+      if (!session || !roomCodeRef.current || !localParticipantRef.current || !session.isApplicationReady()) {
         return;
       }
 
       setTyping(false);
 
-      if (!session.isReady()) {
-        const localMsg: EphemeralMessage = {
-          id: createMessageId(),
-          senderId: sender.id,
-          senderName: sender.displayName,
-          senderRole: sender.role,
-          text,
-          createdAt: Date.now(),
-        };
-        setMessages((prev) => [...prev, localMsg]);
-        pendingOutboundQueueRef.current.push({ text });
-        return;
-      }
-
-      const task = sendChainRef.current.then(async () => {
-        if (sessionGenRef.current !== gen || e2eeRef.current !== session || !session.isReady()) {
-          return;
-        }
-
-        const envelope = await session.encrypt(text, {
-          roomCode: currentCode,
+      await runEncryptedAction(false, async ({ session: activeSession, gen, roomCode: code, sender }) => {
+        const envelope = await activeSession.encrypt(text, {
+          roomCode: code,
           senderId: sender.id,
           senderRole: sender.role,
         });
-
-        if (sessionGenRef.current !== gen) return;
+        if (sessionGenRef.current !== gen || e2eeRef.current !== activeSession) return;
 
         const localMsg: EphemeralMessage = {
           id: createMessageId(),
@@ -795,12 +1498,79 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
         await transport.sendEncryptedMessage(envelope);
         await transport.notifyActivity();
       });
-
-      sendChainRef.current = task.catch(() => {});
-      await task;
     },
-    [setTyping, transport],
+    [runEncryptedAction, setTyping, transport],
   );
+
+  const sendCallSignal = useCallback(
+    async (signal: CallSignal) => {
+      await runEncryptedAction(true, async ({ session, gen, roomCode: code, sender }) => {
+        const plaintext = serializeCallSignalPayload(signal);
+        const envelope = await session.encryptSignal(plaintext, {
+          roomCode: code,
+          senderId: sender.id,
+          senderRole: sender.role,
+        });
+        if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+        await transport.sendCallSignal(envelope);
+        await transport.notifyActivity();
+      });
+    },
+    [runEncryptedAction, transport],
+  );
+
+  const subscribeCallSignals = useCallback(
+    (listener: (signal: CallSignal) => void): (() => void) => {
+      callSignalListenersRef.current.add(listener);
+      return () => {
+        callSignalListenersRef.current.delete(listener);
+      };
+    },
+    [],
+  );
+
+  const confirmSas = useCallback(async () => {
+    const session = e2eeRef.current;
+    const gen = sessionGenRef.current;
+    if (!session || !session.isKeyConfirmed()) return;
+
+    const task = cryptoChainRef.current.then(async () => {
+      if (
+        sessionGenRef.current !== gen ||
+        e2eeRef.current !== session ||
+        !session.isKeyConfirmed()
+      ) {
+        return;
+      }
+      const macTag = await session.confirmLocalSas();
+      if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+      setLocalSasConfirmed(true);
+      await transport.sendSasConfirm?.({ macTag });
+      if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+      if (session.isApplicationReady()) {
+        setE2eeStateSynced('verified');
+        setE2eeReady(true);
+      }
+    });
+
+    cryptoChainRef.current = task.catch(() => {});
+    await task;
+  }, [setE2eeStateSynced, transport]);
+
+  const rejectSas = useCallback(async () => {
+    const session = e2eeRef.current;
+    const gen = sessionGenRef.current;
+
+    const task = cryptoChainRef.current.then(async () => {
+      if (sessionGenRef.current !== gen || e2eeRef.current !== session) return;
+      const macTag = session ? await session.rejectLocalSas() : undefined;
+      await transport.sendSasReject?.(macTag ? { macTag } : undefined);
+      triggerMitmBlocked('local_sas_rejected');
+    });
+
+    cryptoChainRef.current = task.catch(() => {});
+    await task;
+  }, [transport, triggerMitmBlocked]);
 
   const expireRoom = useCallback(async () => {
     if (!roomCodeRef.current) return;
@@ -876,14 +1646,16 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     clearBrowserRoomUrl();
     setErrorCode(null);
     setExpiryReason(null);
+    setE2eeStateSynced('waiting_peer');
     setStatus('idle');
-  }, []);
+  }, [setE2eeStateSynced]);
 
   const clearError = useCallback(() => {
     setErrorCode(null);
     setExpiryReason(null);
+    setE2eeStateSynced('waiting_peer');
     setStatus((prev) => (prev === 'error' ? 'idle' : prev));
-  }, []);
+  }, [setE2eeStateSynced]);
 
   const typingParticipantName = typingParticipantId
     ? (participants.find((p) => p.id === typingParticipantId)?.displayName ?? null)
@@ -906,6 +1678,11 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     isHost: localParticipant?.role === 'host',
     sasCode,
     e2eeReady,
+    e2eeState,
+    e2eeEpoch,
+    mediaRootKey: e2eeState === 'verified' ? (e2eeRef.current?.getMediaRootKey() ?? null) : null,
+    localSasConfirmed,
+    peerSasConfirmed,
     hasLinkSecret,
     inactivityRemainingMs: remainingMs,
     inactivityAlertLevel: getInactivityAlertLevel(remainingMs),
@@ -913,6 +1690,10 @@ export function useRoomSession(options: UseRoomSessionOptions = {}): RoomSession
     createRoom,
     joinRoom,
     sendMessage,
+    sendCallSignal,
+    subscribeCallSignals,
+    confirmSas,
+    rejectSas,
     setTyping,
     renewActivity,
     leaveRoom,

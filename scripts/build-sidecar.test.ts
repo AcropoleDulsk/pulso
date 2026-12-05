@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -93,6 +93,7 @@ describe('scripts/build-sidecar.mjs', () => {
       buildEsbuildOptions({
         entryPoint: 'server/sidecar.ts',
         outfile: 'dist/sidecar/pulso-sidecar.cjs',
+        flavor: 'local',
       }),
     ).toMatchObject({
       entryPoints: ['server/sidecar.ts'],
@@ -102,7 +103,52 @@ describe('scripts/build-sidecar.mjs', () => {
       target: 'node22',
       format: 'cjs',
       packages: 'bundle',
+      define: {
+        __PULSO_ENABLE_CLOUDFLARE_TURN__: 'true',
+      },
     });
+
+    expect(
+      buildEsbuildOptions({
+        entryPoint: 'server/sidecar.ts',
+        outfile: 'dist/sidecar/pulso-sidecar.cjs',
+        flavor: 'tor',
+      }),
+    ).toMatchObject({
+      define: {
+        __PULSO_ENABLE_CLOUDFLARE_TURN__: 'false',
+      },
+    });
+  });
+
+  it('strips Cloudflare Realtime TURN client and endpoints at compile time when bundling Tor flavor', async () => {
+    const dir = makeTempDir();
+    const torBundle = join(dir, 'sidecar-tor.cjs');
+    const localBundle = join(dir, 'sidecar-local.cjs');
+
+    await buildSidecarExecutable({
+      targetTriple: 'aarch64-apple-darwin',
+      outDir: join(dir, 'bin-tor'),
+      bundleOut: torBundle,
+      bundleOnly: true,
+      flavor: 'tor',
+    });
+
+    await buildSidecarExecutable({
+      targetTriple: 'aarch64-apple-darwin',
+      outDir: join(dir, 'bin-local'),
+      bundleOut: localBundle,
+      bundleOnly: true,
+      flavor: 'local',
+    });
+
+    const torCode = readFileSync(torBundle, 'utf8');
+    const localCode = readFileSync(localBundle, 'utf8');
+
+    expect(torCode).not.toContain('rtc.live.cloudflare.com');
+    expect(torCode).not.toContain('generate-ice-servers');
+    expect(localCode).toContain('rtc.live.cloudflare.com');
+    expect(localCode).toContain('generate-ice-servers');
   });
 
   it('parses CLI flags (--bundle-only, --dry-run, --target, --out-dir) and runs macOS codesign + postject flow', () => {

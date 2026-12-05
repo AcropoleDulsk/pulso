@@ -195,7 +195,13 @@ npm run start:tor
 
 ## 安全漏洞报告
 
+请参阅 [docs/SECURITY.md](./docs/SECURITY.md) 与 [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md) 了解密码学架构（`P256-MLKEM1024`、`RTCRtpScriptTransform`、SAS 强验证门禁与 DTLS 校验）与威胁模型。
+
 请**勿**在公开 Issue 中披露安全漏洞。请通过 [GitHub Security Advisories](https://github.com/gugaucb/pulso/security/advisories) 私密提交安全报告，以便维护者在公开前完成修复。
+
+## 研究性质与免责声明
+
+本项目由计算机科学学士出于信息安全与应用密码学领域的学术研究目的开发。**PULSO** 及其任何源代码、发行版或衍生应用均按**“原样”（"as is"）**提供，不附带任何形式的明示或暗示担保。作者及贡献者对本项目的任何使用行为、第三方部署以及因使用本软件或任何衍生应用而产生的任何损失、损害或不当使用均**不承担任何责任**。
 
 ## 许可证
 

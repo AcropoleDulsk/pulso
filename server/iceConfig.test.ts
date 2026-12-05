@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { createHmac } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { buildIceServers, hasTurnConfigured } from './iceConfig';
+import { buildIceServers, detectTurnProvider, hasTurnConfigured } from './iceConfig';
 
 describe('buildIceServers', () => {
   it('returns default Google STUN servers when no custom STUN_URLS or TURN_URLS are configured', () => {
@@ -109,5 +109,68 @@ describe('hasTurnConfigured', () => {
         { urls: [' TURNS:turn.example.org:5349?transport=tcp '] },
       ]),
     ).toBe(true);
+  });
+});
+
+describe('detectTurnProvider', () => {
+  it('identifies cloudflare, metered, and expressturn TURN hosts while ignoring STUN URLs', () => {
+    expect(
+      detectTurnProvider([
+        { urls: ['stun:stun.l.google.com:19302'] },
+        {
+          urls: [
+            'turn:turn.cloudflare.com:3478?transport=udp',
+            'turns:turn.cloudflare.com:5349?transport=tcp',
+          ],
+          username: 'cf-user',
+          credential: 'cf-secret',
+        },
+      ]),
+    ).toBe('cloudflare');
+
+    expect(
+      detectTurnProvider([
+        { urls: ['TURNS:user:pass@edge.turn.cloudflare.com:5349?transport=tcp'] },
+      ]),
+    ).toBe('cloudflare');
+
+    expect(
+      detectTurnProvider([
+        { urls: 'turn:global.relay.metered.ca:80' },
+        { urls: 'turns:standard.relay.metered.ca:443?transport=tcp' },
+      ]),
+    ).toBe('metered');
+
+    expect(
+      detectTurnProvider([
+        { urls: ['stun:stun.l.google.com:19302'] },
+        { urls: 'turn:free.expressturn.com:3478' },
+      ]),
+    ).toBe('expressturn');
+  });
+
+  it('returns undefined for STUN-only, custom self-hosted hosts, lookalike domains, or mixed TURN providers', () => {
+    expect(detectTurnProvider([])).toBeUndefined();
+    expect(
+      detectTurnProvider([{ urls: ['stun:turn.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }]),
+    ).toBeUndefined();
+    expect(
+      detectTurnProvider([{ urls: 'turn:coturn.example.org:3478' }]),
+    ).toBeUndefined();
+    expect(
+      detectTurnProvider([{ urls: 'turn:evilcloudflare.com:3478' }]),
+    ).toBeUndefined();
+    expect(
+      detectTurnProvider([
+        { urls: 'turn:turn.cloudflare.com:3478' },
+        { urls: 'turn:global.relay.metered.ca:80' },
+      ]),
+    ).toBeUndefined();
+    expect(
+      detectTurnProvider([
+        { urls: 'turn:turn.cloudflare.com:3478' },
+        { urls: 'turn:coturn.example.org:3478' },
+      ]),
+    ).toBeUndefined();
   });
 });

@@ -14,7 +14,7 @@ O **PULSO** oferece comunicação 1:1 com criptografia de ponta a ponta no naveg
 
 ## Guias disponíveis neste idioma
 
-1. **[Guia rápido do Anfitrião (`PULSO Tor` e `PULSO Local / Túnel`)](./host-quickstart.md)** — Como baixar, abrir na v1 em 3 passos (macOS Sequoia, Windows SmartScreen e Linux sem terminal), usar a bandeja do sistema, clicar em **"Encerrar e purgar rastro"** e entender a política zero *phone-home*.
+1. **[Guia rápido do Anfitrião (`PULSO Tor` e `PULSO Local / Túnel`)](./host-quickstart.md)** — Como baixar, abrir na v1 em 3 passos (macOS Sequoia, Windows SmartScreen e Linux sem terminal), configurar e testar TURN gratuito em RAM, usar a bandeja do sistema, clicar em **"Encerrar e purgar rastro"** e entender a política zero *phone-home*.
 2. **[Verificação criptográfica, pendrive offline, bridges e espelhos `.onion`](./verification-offline-bridges.md)** — Conferência de `SHA256SUMS` e `SHA256SUMS.asc` via PGP, execução 100% offline em pendrive, obtenção de bridges privadas e hospedagem comunitária de espelhos `.onion`.
 3. **[Guia do Operador (`PULSO Servidor`)](./operator-server.md)** — Perfil mínimo versus `--profile full` (Caddy + `coturn`), portas de firewall, variáveis de configuração (`DETECT_EXTERNAL_IP`, `TRUST_PROXY`), modelos em 1 clique (**Coolify**, **Portainer.io**, **Render**, **Fly.io**) e TURN externo.
 4. **[Arquitetura técnica do Modo Tor (`docs/tor-mode.md`)](../../tor-mode.md)** — Detalhes do `TorController`, `os.tmpdir()` e `lyrebird`.

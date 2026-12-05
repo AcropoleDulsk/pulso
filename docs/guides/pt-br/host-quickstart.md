@@ -71,7 +71,49 @@ Você pode usar o instalador `.exe` ou extrair o pacote portátil `.zip` em qual
    - Se preferir usar apenas na mesma rede local (Wi-Fi/LAN), clique em **Iniciar apenas local**.
 2. Ao ativar o túnel Cloudflare, a **Instância** gera um endereço `https://...trycloudflare.com` sem exigir cadastro nem abertura de portas no roteador, e abre a **Sala** no seu navegador padrão.
 3. **Transparência para os Participantes:** tanto o **Anfitrião** quanto o **Convidado** veem um selo claro dentro da **Sala** informando que o intermediário Cloudflare observa metadados de rede e endereços IP para encaminhar a conexão, enquanto as **Mensagens Efêmeras** continuam cifradas de ponta a ponta no navegador (a chave permanece no trecho `#` do link, nunca enviada ao servidor).
-4. **Chamada de Vídeo *best-effort*:** funciona automaticamente quando a rede permite conexão direta (STUN). Caso o roteador ou firewall corporativo bloqueie o vídeo direto, o texto das **Mensagens Efêmeras** continua ativo sem interrupção; se necessário, você pode informar um servidor TURN externo em **Opções avançadas (TURN externo em RAM)** no painel antes de iniciar (os dados ficam apenas na memória RAM).
+4. **Chamada de Vídeo *best-effort*:** funciona automaticamente quando a rede permite conexão direta (STUN P2P). Caso o roteador, CGNAT simétrico ou firewall corporativo bloqueie o vídeo direto, o texto das **Mensagens Efêmeras** continua ativo sem interrupção; se necessário, você pode configurar um servidor TURN gratuito apenas em RAM antes de iniciar a **Instância**, como descrito abaixo.
+
+### Por que o PULSO Local / Túnel não embute um servidor TURN padrão?
+
+- **Custo e consumo de banda:** diferente do STUN (que apenas descobre endereços), um relay TURN encaminha todo o fluxo contínuo de áudio e vídeo quando a conexão direta falha, tornando inviável manter um servidor público gratuito embutido para todo tráfego.
+- **Prevenção contra abuso de *open-relay*:** credenciais fixas distribuídas dentro de um binário público seriam extraídas e abusadas rapidamente como *open-relay* por terceiros alheios ao PULSO.
+- **Política zero *phone-home*:** o aplicativo desktop nunca consulta servidores centrais do projeto para obter credenciais nem envia telemetria. Todo servidor TURN externo é escolha explícita do **Anfitrião** e permanece estritamente na memória RAM durante a sessão.
+
+### Opções gratuitas recomendadas de TURN (cotas e credenciais)
+
+| Serviço / opção | Cota gratuita típica | Modelo de credencial suportado | Observações práticas |
+| :--- | :--- | :--- | :--- |
+| **Cloudflare Realtime TURN** | **1.000 GB/mês** gratuitos | Credencial manual (`Usuário TURN` + `Credencial TURN`) **ou** geração efêmera sob demanda em RAM (`TURN Key ID` + `API Token`) | Endpoints Anycast pré-preenchidos no painel (`turn:turn.cloudflare.com:3478?transport=udp`, `turn:turn.cloudflare.com:3478?transport=tcp`, `turns:turn.cloudflare.com:5349?transport=tcp`). |
+| **Metered / ExpressTURN** | Cota gratuita mensal (ex.: até ~50 GB/mês, conforme o plano) | Credenciais estáticas (`URLs TURN`, `Usuário TURN`, `Credencial TURN`) em RAM | Use o preset **TURN genérico (Metered / ExpressTURN)** com os endereços `turn:` / `turns:` fornecidos no painel do serviço escolhido. |
+| **`coturn` próprio (VPS / Always Free)** | Limitado apenas pela banda da sua VPS (ex.: Oracle Cloud Always Free) | Segredo compartilhado (`TURN_SECRET`) com derivação efêmera HMAC-SHA1 | Ideal para autonomia total; veja como subir o serviço no [Guia do Operador](./operator-server.md). |
+
+### Passo a passo: configurando um preset TURN gratuito em RAM no painel
+
+1. Antes de iniciar a **Instância**, clique em **Opções avançadas (TURN externo em RAM)** no painel do **PULSO Local / Túnel**.
+2. Escolha um dos presets em **Preset TURN em RAM**:
+   - **Cloudflare Realtime TURN (1.000 GB/mês):** os endpoints Anycast da Cloudflare já vêm preenchidos automaticamente. Em seguida, escolha o **Modo de credencial Cloudflare**:
+     - `Usuário e credencial prontos`: cole o `Usuário TURN` e a `Credencial TURN` já gerados no painel da Cloudflare.
+     - `Gerar sob demanda (TURN Key ID + API Token)`: informe seu `TURN Key ID` e o `API Token` da chave Realtime TURN. Nesse modo, o aplicativo só consulta `rtc.live.cloudflare.com` sob demanda quando você clica em **Testar conectividade TURN** ou ao iniciar a **Instância** — nunca em segundo plano.
+   - **`coturn` próprio (TURN_SECRET):** informe suas `URLs TURN` (ex.: `turn:turn.seudominio.com:3478?transport=udp,turns:turn.seudominio.com:5349?transport=tcp`) e o segredo compartilhado `TURN_SECRET`.
+   - **TURN genérico (Metered / ExpressTURN):** informe as `URLs TURN`, o `Usuário TURN` e a `Credencial TURN` obtidos no painel do serviço gratuito.
+3. **Armazenamento estritamente em RAM:** todas as URLs, credenciais, `TURN_SECRET`, `TURN Key ID` e `API Token` ficam somente na memória RAM (nunca gravados em disco), são repassados via `stdin` para a **Instância** local, têm a **Instância** encerrada ao clicar em **Encerrar e purgar rastro** e desaparecem por completo ao fechar o aplicativo desktop.
+
+### Testando a conectividade TURN antes de abrir a Sala
+
+Antes de clicar em **Iniciar Instância com Túnel** (ou **Iniciar apenas local**), clique em **Testar conectividade TURN** dentro das opções avançadas. O painel executa uma alocação relay WebRTC sob demanda (e, no modo API da Cloudflare, solicita antes uma credencial efêmera curta) e exibe um dos seguintes resultados:
+
+- **Sucesso (protocolo e latência em `ms`):** confirma que um candidato relay foi alocado via `UDP`, `TCP` ou `TLS` (ex.: `UDP` ou `TLS` em `X ms`). Você já pode iniciar a **Instância** com segurança.
+- **URL TURN malformada:** verifique se informou apenas endereços válidos iniciados por `turn:` ou `turns:` (sem espaços e sem `turn://`).
+- **Falha de autenticação ou credenciais Cloudflare inválidas:** confira a `Credencial TURN`, o `TURN_SECRET` ou o par `TURN Key ID` + `API Token` e confirme no painel correspondente se a chave não foi revogada ou expirou.
+- **Tempo limite esgotado, bloqueio por firewall/NAT ou erro de rede na API:** redes corporativas e firewalls restritivos costumam bloquear a porta `3478` em `UDP`. Inclua uma URL `turns:` sobre `TCP`/`TLS` na porta `5349` ou `443` (como `turns:turn.cloudflare.com:5349?transport=tcp`) e verifique seu acesso à internet.
+- **WebRTC indisponível no componente visual:** caso o runtime desktop não exponha WebRTC para o teste naquele momento, o painel informa que não foi possível testar a alocação relay ali (sem impedir o início da **Instância**).
+
+### Entendendo o selo de transparência de TURN externo na Sala
+
+- **Visível para Anfitrião e Convidado:** sempre que a **Instância** no **Modo Normal** estiver operando com TURN externo configurado, a **Sala** exibe o selo **TURN externo** no cabeçalho (com o rótulo neutro `Cloudflare`, `Metered` ou `ExpressTURN` quando reconhecido) e um aviso explicativo na pré-visualização da **Chamada de Vídeo**.
+- **Criptografia de ponta a ponta preservada:** áudio e vídeo da **Chamada de Vídeo** seguem cifrados ponta a ponta no navegador entre **Anfitrião** e **Convidado**; o operador do relay TURN observa apenas metadados de rede (endereços IP, horários, duração e volume de pacotes), sem acesso ao conteúdo e sem exposição de URLs, `Usuário TURN`, credenciais, `TURN_SECRET` ou `API Token` na interface ou em registros.
+- **Sem TURN configurado:** quando a **Instância** opera apenas com STUN P2P padrão, o selo de **TURN externo** não aparece.
+- **Modo Tor nunca usa STUN/TURN:** o **PULSO Tor** (**Modo Tor**) suporta apenas **Mensagens Efêmeras** em texto, nunca realiza **Chamada de Vídeo**, nunca usa STUN ou TURN e nunca exibe esse selo.
 
 ---
 

@@ -1,12 +1,11 @@
-import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { TransportEvent } from './domain/types';
+import { confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
 import type { RoomTransport } from './transport/RoomTransport';
-
-const ROOM_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 
 describe('PULSO Ticket 04: Slack-style Room UX', () => {
   afterEach(() => {
@@ -37,6 +36,10 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
           : baseHostTransport.leaveRoom(),
       sendEncryptedMessage: (e) => baseHostTransport.sendEncryptedMessage(e),
       sendKeyExchange: (k, opts) => baseHostTransport.sendKeyExchange(k, opts),
+      sendKeyConfirm: (p) => baseHostTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p) => baseHostTransport.sendSasConfirm!(p),
+      sendSasReject: (p) => baseHostTransport.sendSasReject!(p),
+      sendRekeyExchange: (p) => baseHostTransport.sendRekeyExchange!(p),
       setTyping: (t) => baseHostTransport.setTyping(t),
       sendCallSignal: (s) => baseHostTransport.sendCallSignal(s),
       notifyActivity: () => baseHostTransport.notifyActivity(),
@@ -69,9 +72,19 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
     expect(within(hostHeader).getByText(/aguardando alguém/i)).toBeInTheDocument();
     expect(within(hostHeader).getByText(/aguardando$/i)).toBeInTheDocument();
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
 
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    // Sidebar displays "Sala atual", invite shortcut while waiting, and "Configurações"
+    const sidebar = host.getByLabelText(/barra lateral da sala/i);
+    expect(within(sidebar).getByText(/sala atual/i)).toBeInTheDocument();
+    expect(within(sidebar).getByText(/sobre a sala/i)).toBeInTheDocument();
+    expect(within(sidebar).getByText(/atalhos/i)).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: /copiar link de convite|link copiado!/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: /^configurações$/i })).toBeInTheDocument();
+    expect(within(sidebar).getByRole('button', { name: /sair da sala/i })).toBeInTheDocument();
+
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.type(guest.getByLabelText(/seu nome/i), 'João Silva');
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
@@ -81,14 +94,7 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
       expect(within(hostHeader).getByText(/^online$/i)).toBeInTheDocument();
     });
 
-    // Sidebar displays "Sala atual", both participants with initials, online status, and shortcuts including "Configurações"
-    const sidebar = host.getByLabelText(/barra lateral da sala/i);
-    expect(within(sidebar).getByText(/sala atual/i)).toBeInTheDocument();
-    expect(within(sidebar).getByText(/sobre a sala/i)).toBeInTheDocument();
-    expect(within(sidebar).getByText(/atalhos/i)).toBeInTheDocument();
-    expect(within(sidebar).getByRole('button', { name: /copiar link/i })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('button', { name: /^configurações$/i })).toBeInTheDocument();
-    expect(within(sidebar).getByRole('button', { name: /sair da sala/i })).toBeInTheDocument();
+    await confirmMutualSas(user, host, guest);
 
     // Online status dot indicator for participants
     expect(within(sidebar).getAllByLabelText(/^online$/i).length).toBeGreaterThanOrEqual(2);
@@ -145,19 +151,22 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    // Friendly Host empty state invites sharing the Room Code or invite link
+    // Friendly Host empty state invites sharing the invite link or compact invite with secret
     expect(
-      host.getByText(/compartilhe o código da sala ou o link de convite/i),
+      host.getByText(/compartilhe o link de convite ou o convite completo/i),
     ).toBeInTheDocument();
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.type(guest.getByLabelText(/seu nome/i), 'João Silva');
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     // Guest starts typing -> Host sees "João Silva está digitando…"
     const guestComposer = guest.getByLabelText(/^mensagem efêmera$/i);
@@ -204,13 +213,16 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     const scrollSpy = vi.spyOn(Element.prototype, 'scrollIntoView');
 
@@ -276,13 +288,16 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     const hostComposer = host.getByLabelText(/^mensagem efêmera$/i) as HTMLTextAreaElement;
 
@@ -358,6 +373,8 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     // Exchange a message so volatile state has messages
     await user.type(guest.getByLabelText(/^mensagem efêmera$/i), 'Segredo efêmero{enter}');

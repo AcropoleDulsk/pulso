@@ -195,7 +195,13 @@ Contribuições são muito bem-vindas!
 
 ## Segurança
 
+Consulte [docs/SECURITY.md](./docs/SECURITY.md) e [docs/THREAT_MODEL.md](./docs/THREAT_MODEL.md) para detalhes da arquitetura criptográfica (`P256-MLKEM1024`, `RTCRtpScriptTransform`, Hard Gate de **Código SAS** e verificação DTLS) e do modelo de ameaças.
+
 Por favor, **não** abra issues públicas para relatar vulnerabilidades de segurança. Envie relatos de forma privada via [GitHub Security Advisories](https://github.com/gugaucb/pulso/security/advisories) para que possamos investigar e corrigir antes da divulgação.
+
+## Aviso Legal e Caráter de Pesquisa
+
+Este projeto foi desenvolvido com fins exclusivamente acadêmicos e de pesquisa em segurança da informação e criptografia aplicada por um bacharel em Ciência da Computação. O **PULSO** e qualquer código, distribuição ou aplicação derivada são fornecidos **"no estado em que se encontram"**, sem garantias de qualquer natureza. Os autores e colaboradores **não se responsabilizam** pelo uso deste projeto, por implantações operadas por terceiros ou por quaisquer danos, perdas ou usos indevidos decorrentes da utilização desta aplicação ou de obras derivadas.
 
 ## Licença
 

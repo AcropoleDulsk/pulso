@@ -4,10 +4,13 @@ import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { computeJoinProof, deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
 import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
 import { ManualClock } from './clock';
 import type { TorControllerState } from './tor/torController';
 import { startTorServer, type TorControllerLike } from './torLauncher';
+
+const TOR_TEST_SECRET = encodeBase64Url(new Uint8Array(32).fill(0x41));
 
 function nextServerMessage(ws: {
   once: (event: string, cb: (data: Buffer | string) => void) => void;
@@ -124,15 +127,46 @@ describe('server/torLauncher', () => {
     });
 
     const combinedLogs = logs.join('\n');
-    expect(combinedLogs).toContain(handle.localUrl);
+    expect(combinedLogs).not.toContain(handle.localUrl);
     expect(combinedLogs).toContain('bootstrapping');
-    expect(combinedLogs).toContain(realOnion);
+    expect(combinedLogs).toContain('ready');
+    expect(combinedLogs).not.toContain(realOnion);
     expect(combinedLogs).not.toMatch(/[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}/);
 
     expect(existsSync(dataDir)).toBe(true);
     await handle.stop();
     expect(controller.stopCalls).toBe(1);
     expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it('logs localUrl and onionAddress only when interactive: true is explicitly enabled', async () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'pulso-tor-interactive-'));
+    const dataDir = join(tempRoot, 'tor_data');
+    cleanups.push(() => rmSync(tempRoot, { recursive: true, force: true }));
+
+    const logs: string[] = [];
+    let controller!: ControlledTorController;
+
+    const handle = await startTorServer({
+      port: 0,
+      dataDir,
+      waitForReady: false,
+      interactive: true,
+      log: (line) => logs.push(line),
+      createTorController: (opts) => {
+        controller = new ControlledTorController(opts.localPort, opts.dataDir ?? dataDir);
+        return controller;
+      },
+    });
+    cleanups.push(() => handle.stop());
+
+    const realOnion = `http://${'b'.repeat(56)}.onion`;
+    controller.finishReady(realOnion);
+    await handle.ready;
+
+    const combinedLogs = logs.join('\n');
+    expect(combinedLogs).toContain(handle.localUrl);
+    expect(combinedLogs).toContain(realOnion);
   });
 
   it('logs actionable error, purges tor_data, closes Fastify, and rejects when tor binary is missing', async () => {
@@ -220,6 +254,7 @@ describe('server/torLauncher', () => {
       if (guestWs.readyState === 1 || guestWs.readyState === 0) guestWs.close();
     });
 
+    const joinAuthKey = await deriveJoinAuthKey(TOR_TEST_SECRET, 'T7R2-M9K4');
     const hostJoinedP = nextServerMessage(hostWs);
     hostWs.send(
       JSON.stringify({
@@ -229,9 +264,26 @@ describe('server/torLauncher', () => {
         displayName: 'Host',
         mode: 'tor',
         onionAddress: realOnion,
+        joinAuthKey,
       }),
     );
     expect((await hostJoinedP).type).toBe('room_joined');
+
+    const challengeP = nextServerMessage(guestWs);
+    guestWs.send(
+      JSON.stringify({
+        type: 'join_init',
+        version: WS_PROTOCOL_VERSION,
+        roomCode: 'T7R2-M9K4',
+      }),
+    );
+    const challenge = await challengeP;
+    if (challenge.type !== 'join_challenge') throw new Error('Expected join_challenge');
+    const joinProof = await computeJoinProof(joinAuthKey, {
+      roomCode: challenge.roomCode,
+      roomSessionId: challenge.roomSessionId,
+      challengeNonce: challenge.challengeNonce,
+    });
 
     const guestJoinedP = nextServerMessage(guestWs);
     const hostPeerJoinedP = nextServerMessage(hostWs);
@@ -239,8 +291,10 @@ describe('server/torLauncher', () => {
       JSON.stringify({
         type: 'join_room',
         version: WS_PROTOCOL_VERSION,
-        roomCode: 'T7R2-M9K4',
+        roomCode: challenge.roomCode,
+        roomSessionId: challenge.roomSessionId,
         displayName: 'Guest',
+        joinProof,
       }),
     );
     expect((await guestJoinedP).type).toBe('room_joined');
@@ -293,6 +347,7 @@ describe('server/torLauncher', () => {
       if (hostWs.readyState === 1 || hostWs.readyState === 0) hostWs.close();
     });
 
+    const joinAuthKey = await deriveJoinAuthKey(TOR_TEST_SECRET, 'X9K2-P7M4');
     const hostJoinedP = nextServerMessage(hostWs);
     hostWs.send(
       JSON.stringify({
@@ -302,6 +357,7 @@ describe('server/torLauncher', () => {
         displayName: 'Host',
         mode: 'tor',
         onionAddress: realOnion,
+        joinAuthKey,
       }),
     );
     expect((await hostJoinedP).type).toBe('room_joined');

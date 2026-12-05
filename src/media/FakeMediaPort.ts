@@ -3,6 +3,7 @@ import {
   applyRemoteMediaStateSignal,
   createInitialMediaSnapshot,
   type MediaDeviceOption,
+  type MediaE2eeSessionContext,
   type MediaErrorCode,
   type MediaPort,
   type MediaPortEvent,
@@ -16,6 +17,8 @@ export interface FakeMediaPortOptions {
   mediaUnavailable?: boolean;
   screenShareDenied?: boolean;
   connectionFailed?: boolean;
+  mediaE2eeUnsupported?: boolean;
+  initialDtlsVerified?: boolean;
   cameras?: MediaDeviceOption[];
   microphones?: MediaDeviceOption[];
   initialAudioLevel?: number;
@@ -39,12 +42,16 @@ export class FakeMediaPort implements MediaPort {
   private readonly listeners = new Set<(event: MediaPortEvent) => void>();
   private signalSender: ((signal: CallSignal) => Promise<void>) | null = null;
   private localParticipantId: string | null = null;
+  private activeCallId: string | null = null;
   private iceServers: RTCIceServer[] = [];
 
   private permissionDenied: boolean;
   private mediaUnavailable: boolean;
   private screenShareDenied: boolean;
   private connectionFailed: boolean;
+  private mediaE2eeUnsupported: boolean;
+  private initialDtlsVerified: boolean;
+  private mediaE2eeContext: MediaE2eeSessionContext | null = null;
   private readonly cameras: MediaDeviceOption[];
   private readonly microphones: MediaDeviceOption[];
   private readonly initialAudioLevel: number;
@@ -54,9 +61,15 @@ export class FakeMediaPort implements MediaPort {
     this.mediaUnavailable = options.mediaUnavailable ?? false;
     this.screenShareDenied = options.screenShareDenied ?? false;
     this.connectionFailed = options.connectionFailed ?? false;
+    this.mediaE2eeUnsupported = options.mediaE2eeUnsupported ?? false;
+    this.initialDtlsVerified = options.initialDtlsVerified ?? false;
     this.cameras = options.cameras ?? DEFAULT_CAMERAS;
     this.microphones = options.microphones ?? DEFAULT_MICROPHONES;
     this.initialAudioLevel = options.initialAudioLevel ?? 42;
+    this.snapshot = {
+      ...createInitialMediaSnapshot(),
+      mediaE2eeSupported: !this.mediaE2eeUnsupported,
+    };
   }
 
   getSnapshot(): MediaStateSnapshot {
@@ -89,6 +102,14 @@ export class FakeMediaPort implements MediaPort {
     this.iceServers = iceServers.map((server) => ({ ...server }));
   }
 
+  setMediaE2eeContext(context: MediaE2eeSessionContext | null): void {
+    this.mediaE2eeContext = context;
+  }
+
+  getMediaE2eeContext(): MediaE2eeSessionContext | null {
+    return this.mediaE2eeContext;
+  }
+
   getIceServers(): RTCIceServer[] {
     return this.iceServers;
   }
@@ -104,11 +125,13 @@ export class FakeMediaPort implements MediaPort {
     await this.signalSender({
       type: 'media_state',
       fromId: this.localParticipantId,
+      ...(this.activeCallId ? { callId: this.activeCallId } : {}),
       payload,
     });
   }
 
   private checkDeviceAvailability(): MediaErrorCode | null {
+    if (this.mediaE2eeUnsupported) return 'media_e2ee_unsupported';
     if (this.permissionDenied) return 'permission_denied';
     if (this.mediaUnavailable) return 'media_unavailable';
     return null;
@@ -134,7 +157,12 @@ export class FakeMediaPort implements MediaPort {
   }): Promise<boolean> {
     const deviceError = this.checkDeviceAvailability();
     if (deviceError) {
-      this.updateSnapshot({ phase: 'idle', error: deviceError });
+      this.updateSnapshot({
+        phase: 'idle',
+        mediaE2eeSupported: !this.mediaE2eeUnsupported,
+        mediaE2eeActive: false,
+        error: deviceError,
+      });
       return false;
     }
 
@@ -182,7 +210,12 @@ export class FakeMediaPort implements MediaPort {
   async startCall(options: StartCallOptions): Promise<boolean> {
     const deviceError = this.checkDeviceAvailability();
     if (deviceError) {
-      this.updateSnapshot({ phase: 'idle', error: deviceError });
+      this.updateSnapshot({
+        phase: 'idle',
+        mediaE2eeSupported: !this.mediaE2eeUnsupported,
+        mediaE2eeActive: false,
+        error: deviceError,
+      });
       return false;
     }
 
@@ -192,6 +225,7 @@ export class FakeMediaPort implements MediaPort {
     }
 
     this.localParticipantId = options.localParticipantId;
+    this.activeCallId = `fake-call-${Date.now()}`;
 
     this.updateSnapshot({
       phase: 'active',
@@ -207,6 +241,9 @@ export class FakeMediaPort implements MediaPort {
       micEnabled: options.micEnabled ?? this.snapshot.micEnabled,
       cameraEnabled: options.cameraEnabled ?? this.snapshot.cameraEnabled,
       screenSharing: false,
+      dtlsVerified: this.initialDtlsVerified,
+      mediaE2eeSupported: !this.mediaE2eeUnsupported,
+      mediaE2eeActive: true,
       error: null,
     });
 
@@ -217,7 +254,9 @@ export class FakeMediaPort implements MediaPort {
   async endCall(): Promise<void> {
     const wasActive = this.snapshot.phase === 'active';
     const participantId = this.localParticipantId;
+    const callId = this.activeCallId;
     this.localParticipantId = null;
+    this.activeCallId = null;
 
     this.updateSnapshot({
       phase: 'idle',
@@ -227,12 +266,15 @@ export class FakeMediaPort implements MediaPort {
       audioLevel: 0,
       micEnabled: true,
       cameraEnabled: true,
+      dtlsVerified: false,
+      mediaE2eeActive: false,
     });
 
     if (wasActive && this.signalSender && participantId) {
       await this.signalSender({
         type: 'hangup',
         fromId: participantId,
+        ...(callId ? { callId } : {}),
       });
     }
   }
@@ -289,12 +331,33 @@ export class FakeMediaPort implements MediaPort {
 
   dispose(): void {
     this.localParticipantId = null;
+    this.activeCallId = null;
     this.signalSender = null;
-    this.snapshot = createInitialMediaSnapshot();
+    this.mediaE2eeContext = null;
+    this.snapshot = {
+      ...createInitialMediaSnapshot(),
+      mediaE2eeSupported: !this.mediaE2eeUnsupported,
+    };
     this.listeners.clear();
   }
 
   // --- Deterministic test helpers ---
+
+  setMediaE2eeUnsupported(unsupported: boolean): void {
+    this.mediaE2eeUnsupported = unsupported;
+    this.updateSnapshot({
+      mediaE2eeSupported: !unsupported,
+      ...(unsupported ? { mediaE2eeActive: false } : {}),
+    });
+  }
+
+  simulateDtlsVerified(verified: boolean): void {
+    this.updateSnapshot({ dtlsVerified: verified });
+  }
+
+  simulateMediaE2eeActive(active: boolean): void {
+    this.updateSnapshot({ mediaE2eeActive: active });
+  }
 
   setPermissionDenied(denied: boolean): void {
     this.permissionDenied = denied;

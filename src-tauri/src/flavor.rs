@@ -33,6 +33,10 @@ impl Flavor {
     pub const fn allows_clearnet_update_check(self) -> bool {
         matches!(self, Flavor::Local)
     }
+
+    pub const fn allows_cloudflare_turn(self) -> bool {
+        matches!(self, Flavor::Local)
+    }
 }
 
 pub const fn current_flavor() -> Flavor {
@@ -57,6 +61,7 @@ mod tests {
         assert_eq!(Flavor::Tor.tor_version(), Some("16.0"));
         assert!(!Flavor::Tor.allows_tunnel());
         assert!(!Flavor::Tor.allows_clearnet_update_check());
+        assert!(!Flavor::Tor.allows_cloudflare_turn());
     }
 
     #[test]
@@ -66,6 +71,7 @@ mod tests {
         assert_eq!(Flavor::Local.tor_version(), None);
         assert!(Flavor::Local.allows_tunnel());
         assert!(Flavor::Local.allows_clearnet_update_check());
+        assert!(Flavor::Local.allows_cloudflare_turn());
     }
 
     #[test]

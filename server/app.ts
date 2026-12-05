@@ -5,24 +5,44 @@ import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import Fastify, { LogController, type FastifyInstance } from 'fastify';
 import {
-  sanitizeRuntimeInfo,
   WS_PROTOCOL_VERSION,
-  type ClientWsMessage,
+  parseClientWsMessage,
+  sanitizeHttpOrigin,
+  sanitizeRuntimeInfo,
   type IceServerConfig,
   type RuntimeInfo,
 } from '../shared/protocol';
-import { systemClock, type Clock } from './clock';
-import { buildIceServers, hasTurnConfigured } from './iceConfig';
+import { systemClock, type Clock, type TimerHandle } from './clock';
+import { buildIceServers, detectTurnProvider, hasTurnConfigured } from './iceConfig';
 import { RoomStore, type ClientSession } from './roomStore';
 import {
+  DEFAULT_MAX_PREAUTH_FAILURES,
+  DEFAULT_PREAUTH_TIMEOUT_MS,
   MAX_WS_PAYLOAD_BYTES,
   SecurityManager,
+  SocketRateLimiter,
   type SecurityOptions,
 } from './security';
 
 const OPEN_READY_STATE = 1;
 const WS_HARD_MAX_PAYLOAD_MULTIPLIER = 4;
 export const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 35_000;
+
+const HTTP_CSP_HEADER =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' ws: wss:; frame-ancestors 'none'; base-uri 'self'; object-src 'none'";
+const HTTP_PERMISSIONS_POLICY = 'camera=(self), microphone=(self), display-capture=(self)';
+
+const POST_AUTH_TRAFFIC_TYPES = new Set<string>([
+  'encrypted_message',
+  'key_exchange',
+  'key_confirm',
+  'sas_confirm',
+  'sas_reject',
+  'rekey_exchange',
+  'typing',
+  'call_signal',
+  'notify_activity',
+]);
 
 export type TrustProxyFunction = (address: string, hop: number) => boolean;
 export type TrustProxyOption = boolean | string | string[] | number | TrustProxyFunction;
@@ -37,12 +57,27 @@ export interface CreateServerOptions {
   inactivityDurationMs?: number;
   hardTtlMs?: number;
   graceWindowMs?: number;
+  joinChallengeTtlMs?: number;
+  notifyActivityDebounceMs?: number;
   maxRooms?: number;
   maxWsPayloadBytes?: number;
+  preAuthTimeoutMs?: number;
+  maxPreAuthFailures?: number;
+  postAuthMsgMax?: number;
+  postAuthMsgWindowMs?: number;
+  postAuthCallSignalMax?: number;
+  postAuthCallSignalWindowMs?: number;
   security?: SecurityManager;
   securityOptions?: SecurityOptions;
   iceServersProvider?: () => IceServerConfig[];
   onAllRoomsClosed?: () => void;
+}
+
+interface PendingWsConnection {
+  isTor: boolean;
+  originHash?: string;
+  previousOriginHash?: string;
+  slotHeld: boolean;
 }
 
 /**
@@ -174,6 +209,44 @@ function firstHeaderValue(value: string | string[] | undefined): string | undefi
 }
 
 /**
+ * Validates the WebSocket upgrade `Origin` header against `Host` or active `publicOrigin` (anti-CSWSH).
+ */
+export function isAllowedWsOrigin(
+  headers: { origin?: string | string[]; host?: string | string[] },
+  runtimeInfo?: RuntimeInfo,
+): boolean {
+  const originRaw = firstHeaderValue(headers.origin);
+  if (originRaw === undefined) {
+    return true;
+  }
+
+  const sanitizedOrigin = sanitizeHttpOrigin(originRaw);
+  if (!sanitizedOrigin) {
+    return false;
+  }
+
+  const hostRaw = firstHeaderValue(headers.host)?.trim().toLowerCase();
+  if (hostRaw) {
+    try {
+      if (new URL(sanitizedOrigin).host.toLowerCase() === hostRaw) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+
+  if (runtimeInfo?.tunnelActive === true) {
+    const allowedTunnelOrigin = sanitizeHttpOrigin(runtimeInfo.publicOrigin);
+    if (allowedTunnelOrigin && sanitizedOrigin === allowedTunnelOrigin) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
  * Resolves the client origin IP for anonymized rate-limit hashing.
  * Only trusts `cf-connecting-ip` (with `x-forwarded-for` first-hop fallback) when
  * a local reverse tunnel is active and the raw socket peer is loopback.
@@ -240,6 +313,12 @@ function sendPayloadTooLargeAndClose(socket: {
   }
 }
 
+function resolvePositiveIntOption(value: number | undefined, fallback: number): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : fallback;
+}
+
 /**
  * Creates a zero-trace Fastify instance serving HTTP static assets,
  * health/runtime endpoints, and the same-origin /ws WebSocket coordinator.
@@ -247,12 +326,18 @@ function sendPayloadTooLargeAndClose(socket: {
 export async function createServer(options: CreateServerOptions = {}): Promise<FastifyInstance> {
   const clock = options.clock ?? systemClock;
   const security = options.security ?? new SecurityManager(clock, options.securityOptions);
-  const maxWsPayloadBytes =
-    typeof options.maxWsPayloadBytes === 'number' &&
-    Number.isFinite(options.maxWsPayloadBytes) &&
-    options.maxWsPayloadBytes > 0
-      ? Math.floor(options.maxWsPayloadBytes)
-      : MAX_WS_PAYLOAD_BYTES;
+  const maxWsPayloadBytes = resolvePositiveIntOption(
+    options.maxWsPayloadBytes,
+    MAX_WS_PAYLOAD_BYTES,
+  );
+  const preAuthTimeoutMs = resolvePositiveIntOption(
+    options.preAuthTimeoutMs,
+    DEFAULT_PREAUTH_TIMEOUT_MS,
+  );
+  const maxPreAuthFailures = resolvePositiveIntOption(
+    options.maxPreAuthFailures,
+    DEFAULT_MAX_PREAUTH_FAILURES,
+  );
 
   const staticRuntimeInfo: RuntimeInfo = options.runtimeInfo ?? { runtimeMode: 'normal' };
   const resolveRuntimeInfo = options.getRuntimeInfo ?? (() => staticRuntimeInfo);
@@ -261,6 +346,8 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
     inactivityDurationMs: options.inactivityDurationMs,
     hardTtlMs: options.hardTtlMs,
     graceWindowMs: options.graceWindowMs,
+    joinChallengeTtlMs: options.joinChallengeTtlMs,
+    notifyActivityDebounceMs: options.notifyActivityDebounceMs,
     maxRooms: options.maxRooms,
     security,
     getRuntimeInfo: resolveRuntimeInfo,
@@ -268,15 +355,14 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
     onAllRoomsClosed: options.onAllRoomsClosed,
   });
   const staticDir = options.staticDir ?? resolveDefaultStaticDir();
-  const originHashByRawRequest = new WeakMap<object, string>();
+  const pendingWsConnections = new WeakMap<object, PendingWsConnection>();
   const trustProxy = options.trustProxy ?? resolveTrustProxy();
-  const wsHeartbeatIntervalMs =
-    typeof options.wsHeartbeatIntervalMs === 'number' &&
-    Number.isFinite(options.wsHeartbeatIntervalMs) &&
-    options.wsHeartbeatIntervalMs > 0
-      ? Math.floor(options.wsHeartbeatIntervalMs)
-      : DEFAULT_WS_HEARTBEAT_INTERVAL_MS;
+  const wsHeartbeatIntervalMs = resolvePositiveIntOption(
+    options.wsHeartbeatIntervalMs,
+    DEFAULT_WS_HEARTBEAT_INTERVAL_MS,
+  );
   const activeHeartbeats = new Set<ReturnType<typeof setInterval>>();
+  const activePreAuthTimers = new Set<TimerHandle>();
 
   const app = Fastify({
     logger: false,
@@ -284,11 +370,36 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
     trustProxy: toFastifyTrustProxy(trustProxy),
   });
 
+  app.addHook('onSend', async (_request, reply, payload) => {
+    reply.header('Content-Security-Policy', HTTP_CSP_HEADER);
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('X-Frame-Options', 'DENY');
+    reply.header('Permissions-Policy', HTTP_PERMISSIONS_POLICY);
+    return payload;
+  });
+
+  app.addHook('onResponse', async (request) => {
+    const pending = pendingWsConnections.get(request.raw);
+    if (!pending || !pending.slotHeld) return;
+    pending.slotHeld = false;
+    pendingWsConnections.delete(request.raw);
+    if (pending.isTor) {
+      security.releaseTorPreAuthSlot();
+    } else if (pending.originHash) {
+      security.releaseWsSlot(pending.originHash);
+    }
+  });
+
   app.addHook('onClose', async () => {
     for (const timer of activeHeartbeats) {
       clearInterval(timer);
     }
     activeHeartbeats.clear();
+    for (const timer of activePreAuthTimers) {
+      clock.clearTimeout(timer);
+    }
+    activePreAuthTimers.clear();
   });
 
   app.setErrorHandler((_error, _request, reply) => {
@@ -318,10 +429,25 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
 
   app.get('/api/runtime', async () => {
     const runtime = sanitizeRuntimeInfo(resolveRuntimeInfo());
-    if (runtime.runtimeMode === 'normal' && runtime.turnConfigured === undefined) {
-      runtime.turnConfigured = hasTurnConfigured(iceServersProvider());
+    if (runtime.runtimeMode === 'normal') {
+      const needsIceInspection =
+        runtime.turnConfigured === undefined ||
+        (runtime.turnConfigured === true && runtime.turnProvider === undefined);
+      const iceServers = needsIceInspection ? iceServersProvider() : null;
+      if (runtime.turnConfigured === undefined && iceServers) {
+        runtime.turnConfigured = hasTurnConfigured(iceServers);
+      }
+      if (runtime.turnConfigured === true && runtime.turnProvider === undefined && iceServers) {
+        const detectedProvider = detectTurnProvider(iceServers);
+        if (detectedProvider) {
+          runtime.turnProvider = detectedProvider;
+        }
+      }
+      if (runtime.turnConfigured !== true) {
+        delete runtime.turnProvider;
+      }
     }
-    return runtime;
+    return sanitizeRuntimeInfo(runtime);
   });
 
   app.get(
@@ -329,28 +455,114 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
     {
       websocket: true,
       preHandler: async (request, reply) => {
-        const originHash = security.hashOrigin(resolveOriginIp(request, resolveRuntimeInfo()));
-        if (!security.allowWsConnect(originHash)) {
+        const runtimeInfo = resolveRuntimeInfo();
+        if (!isAllowedWsOrigin(request.headers, runtimeInfo)) {
+          return reply.code(403).send({ error: 'Forbidden' });
+        }
+
+        if (runtimeInfo.runtimeMode === 'tor') {
+          if (!security.acquireTorPreAuthSlot()) {
+            return reply.code(429).send({ error: 'Too Many Requests' });
+          }
+          pendingWsConnections.set(request.raw, {
+            isTor: true,
+            slotHeld: true,
+          });
+          return;
+        }
+
+        const { current, previous } = security.hashOriginWindow(
+          resolveOriginIp(request, runtimeInfo),
+        );
+        if (
+          !security.allowWsConnect(current, previous) ||
+          !security.acquireWsSlot(current, previous)
+        ) {
           return reply.code(429).send({ error: 'Too Many Requests' });
         }
-        originHashByRawRequest.set(request.raw, originHash);
+        pendingWsConnections.set(request.raw, {
+          isTor: false,
+          originHash: current,
+          previousOriginHash: previous,
+          slotHeld: true,
+        });
       },
     },
     (socket, request) => {
-      const originHash =
-        originHashByRawRequest.get(request.raw) ??
-        security.hashOrigin(resolveOriginIp(request, resolveRuntimeInfo()));
-      originHashByRawRequest.delete(request.raw);
+      const pending = pendingWsConnections.get(request.raw);
+      pendingWsConnections.delete(request.raw);
+      const isTor = pending?.isTor ?? resolveRuntimeInfo().runtimeMode === 'tor';
+      const originHash = pending?.originHash;
+      const previousOriginHash = pending?.previousOriginHash;
+      let slotHeld = pending?.slotHeld ?? false;
+      if (pending) {
+        pending.slotHeld = false;
+      }
+
+      const releaseConnectionSlot = () => {
+        if (!slotHeld) return;
+        slotHeld = false;
+        if (isTor) {
+          security.releaseTorPreAuthSlot();
+        } else if (originHash) {
+          security.releaseWsSlot(originHash);
+        }
+      };
+
+      const rateLimiter = new SocketRateLimiter(clock, {
+        msgMax: options.postAuthMsgMax,
+        msgWindowMs: options.postAuthMsgWindowMs,
+        callSignalMax: options.postAuthCallSignalMax,
+        callSignalWindowMs: options.postAuthCallSignalWindowMs,
+      });
+
+      let authenticated = false;
+      let failureCount = 0;
+
+      const preAuthTimer = clock.setTimeout(() => {
+        activePreAuthTimers.delete(preAuthTimer);
+        if (!authenticated && socket.readyState === OPEN_READY_STATE) {
+          socket.close(1008, 'Authentication timeout');
+        }
+      }, preAuthTimeoutMs);
+      activePreAuthTimers.add(preAuthTimer);
+
+      const clearPreAuthTimer = () => {
+        if (activePreAuthTimers.delete(preAuthTimer)) {
+          clock.clearTimeout(preAuthTimer);
+        }
+      };
+
+      const recordPreAuthOrProtocolFailure = () => {
+        failureCount += 1;
+        if (failureCount >= maxPreAuthFailures && socket.readyState === OPEN_READY_STATE) {
+          socket.close(1008, 'Too many invalid messages');
+        }
+      };
 
       const session: ClientSession = {
         originHash,
+        previousOriginHash,
         send(message) {
           if (socket.readyState === OPEN_READY_STATE) {
             socket.send(JSON.stringify(message));
           }
         },
-        close() {
-          socket.close();
+        close(code?: number, reason?: string) {
+          socket.close(code, reason);
+        },
+        onAuthenticated() {
+          authenticated = true;
+          clearPreAuthTimer();
+          if (isTor && slotHeld) {
+            slotHeld = false;
+            security.releaseTorPreAuthSlot();
+          }
+        },
+        onAuthFailure() {
+          if (!authenticated) {
+            recordPreAuthOrProtocolFailure();
+          }
         },
       };
 
@@ -360,10 +572,10 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
           return;
         }
 
+        let rawParsed: unknown;
         try {
           const text = typeof rawData === 'string' ? rawData : rawData.toString('utf8');
-          const parsed = JSON.parse(text) as ClientWsMessage;
-          roomStore.handleMessage(session, parsed);
+          rawParsed = JSON.parse(text);
         } catch {
           session.send({
             type: 'room_error',
@@ -371,7 +583,45 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
             code: 'transport_error',
             message: 'Invalid WebSocket message',
           });
+          recordPreAuthOrProtocolFailure();
+          return;
         }
+
+        const parsed = parseClientWsMessage(rawParsed);
+        if (!parsed) {
+          const hasWrongVersion =
+            typeof rawParsed === 'object' &&
+            rawParsed !== null &&
+            !Array.isArray(rawParsed) &&
+            'version' in rawParsed &&
+            typeof (rawParsed as { version?: unknown }).version === 'number' &&
+            (rawParsed as { version: number }).version !== WS_PROTOCOL_VERSION;
+          session.send({
+            type: 'room_error',
+            version: WS_PROTOCOL_VERSION,
+            code: 'transport_error',
+            message: hasWrongVersion ? 'Unsupported protocol version' : 'Invalid WebSocket message',
+          });
+          recordPreAuthOrProtocolFailure();
+          return;
+        }
+
+        if (authenticated && POST_AUTH_TRAFFIC_TYPES.has(parsed.type)) {
+          const allowed =
+            parsed.type === 'call_signal'
+              ? rateLimiter.allowCallSignal()
+              : rateLimiter.allowControlOrChat();
+          if (!allowed) {
+            session.send({
+              type: 'room_error',
+              version: WS_PROTOCOL_VERSION,
+              code: 'rate_limited',
+            });
+            return;
+          }
+        }
+
+        roomStore.handleMessage(session, parsed);
       });
 
       const heartbeatTimer = setInterval(() => {
@@ -392,15 +642,15 @@ export async function createServer(options: CreateServerOptions = {}): Promise<F
         }
       };
 
-      socket.on('close', () => {
+      const cleanupSocket = () => {
         stopHeartbeat();
+        clearPreAuthTimer();
+        releaseConnectionSlot();
         roomStore.handleDisconnect(session);
-      });
+      };
 
-      socket.on('error', () => {
-        stopHeartbeat();
-        roomStore.handleDisconnect(session);
-      });
+      socket.on('close', cleanupSocket);
+      socket.on('error', cleanupSocket);
     },
   );
 

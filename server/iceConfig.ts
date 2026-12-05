@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto';
-import type { IceServerConfig } from '../shared/protocol';
+import type { IceServerConfig, TurnProvider } from '../shared/protocol';
 
 const DEFAULT_GOOGLE_STUN_URLS = [
   'stun:stun.l.google.com:19302',
@@ -81,4 +81,84 @@ export function hasTurnConfigured(servers: IceServerConfig[]): boolean {
     }
   }
   return false;
+}
+
+const KNOWN_TURN_PROVIDER_SUFFIXES: ReadonlyArray<readonly [string, TurnProvider]> = [
+  ['cloudflare.com', 'cloudflare'],
+  ['metered.ca', 'metered'],
+  ['expressturn.com', 'expressturn'],
+];
+
+function extractTurnHost(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!/^turns?:/i.test(trimmed)) {
+    return null;
+  }
+  let rest = trimmed.replace(/^turns?:/i, '');
+  if (rest.startsWith('//')) {
+    rest = rest.slice(2);
+  }
+  const authorityEnd = rest.search(/[/?#]/);
+  const authority = authorityEnd === -1 ? rest : rest.slice(0, authorityEnd);
+  const atIndex = authority.lastIndexOf('@');
+  const hostPort = atIndex === -1 ? authority : authority.slice(atIndex + 1);
+  if (!hostPort) {
+    return null;
+  }
+  let host = hostPort;
+  if (host.startsWith('[')) {
+    const closingBracket = host.indexOf(']');
+    if (closingBracket === -1) return null;
+    host = host.slice(1, closingBracket);
+  } else {
+    const colonIdx = host.indexOf(':');
+    if (colonIdx !== -1) {
+      host = host.slice(0, colonIdx);
+    }
+  }
+  const normalized = host.trim().toLowerCase().replace(/\.+$/, '');
+  return normalized.length > 0 ? normalized : null;
+}
+
+function classifyTurnHost(host: string): TurnProvider | null {
+  for (const [domain, provider] of KNOWN_TURN_PROVIDER_SUFFIXES) {
+    if (host === domain || host.endsWith(`.${domain}`)) {
+      return provider;
+    }
+  }
+  return null;
+}
+
+/**
+ * Infers a neutral known TURN provider identifier solely when every configured `turn:`/`turns:`
+ * endpoint belongs to the same recognized provider, returning `undefined` otherwise.
+ */
+export function detectTurnProvider(servers: IceServerConfig[]): TurnProvider | undefined {
+  let detected: TurnProvider | undefined;
+  let sawTurnUrl = false;
+
+  for (const server of servers) {
+    const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+    for (const rawUrl of urls) {
+      if (typeof rawUrl !== 'string') continue;
+      const host = extractTurnHost(rawUrl);
+      if (host === null) {
+        if (/^turns?:/i.test(rawUrl.trim())) {
+          return undefined;
+        }
+        continue;
+      }
+      sawTurnUrl = true;
+      const provider = classifyTurnHost(host);
+      if (!provider) {
+        return undefined;
+      }
+      if (detected !== undefined && detected !== provider) {
+        return undefined;
+      }
+      detected = provider;
+    }
+  }
+
+  return sawTurnUrl ? detected : undefined;
 }

@@ -53,6 +53,34 @@ describe('Slice 1: Dockerfile & .dockerignore hardening', () => {
     expect(lines).not.toContain('tsconfig.json');
     expect(lines).not.toContain('tsconfig.server.json');
   });
+
+  it('keeps test typechecking in npm run typecheck without requiring tsconfig.tests.json during Docker npm run build', () => {
+    const pkg = JSON.parse(readRepoFile('package.json')) as {
+      scripts?: Record<string, string>;
+    };
+    const typecheckScript = pkg.scripts?.typecheck ?? '';
+    const buildScript = pkg.scripts?.build ?? '';
+    const dockerfile = readRepoFile('Dockerfile');
+    const dockerignoreLines = readRepoFile('.dockerignore')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0 && !line.startsWith('#'));
+
+    expect(typecheckScript).toContain('tsconfig.tests.json');
+    expect(buildScript).not.toContain('npm run typecheck');
+    expect(buildScript).not.toContain('tsconfig.tests.json');
+    expect(buildScript).toContain('tsc --noEmit');
+    expect(buildScript).toContain('tsc -p tsconfig.server.json --noEmit');
+
+    const buildTsconfigs = Array.from(
+      buildScript.matchAll(/(?:^|\s)-p\s+([^\s]+\.json)/g),
+      (match) => match[1],
+    );
+    for (const tsconfigPath of ['tsconfig.json', ...buildTsconfigs]) {
+      expect(dockerfile).toContain(tsconfigPath);
+      expect(dockerignoreLines).not.toContain(tsconfigPath);
+    }
+  });
 });
 
 describe('Slice 2: Docker Compose, Caddyfile & .env.example', () => {

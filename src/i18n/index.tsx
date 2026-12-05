@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { Locale } from '../domain/types';
+import type { Locale, TurnProvider } from '../domain/types';
 import { en } from './locales/en';
 import { es } from './locales/es';
 import { ptBr } from './locales/pt-br';
@@ -63,6 +63,20 @@ export function detectInitialLocale(languages?: readonly string[]): Locale {
 
 export function getDictionary(locale: Locale): TranslationDictionary {
   return DICTIONARIES[locale] ?? DICTIONARIES['pt-br'];
+}
+
+const TURN_PROVIDER_LABELS: Record<TurnProvider, string> = {
+  cloudflare: 'Cloudflare',
+  metered: 'Metered',
+  expressturn: 'ExpressTURN',
+};
+
+/**
+ * Formats a sanitized neutral TURN provider identifier into a user-facing label.
+ */
+export function formatTurnProviderLabel(provider?: TurnProvider): string | undefined {
+  if (!provider) return undefined;
+  return TURN_PROVIDER_LABELS[provider];
 }
 
 /**

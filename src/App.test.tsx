@@ -1,16 +1,21 @@
 import { StrictMode } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { App } from './App';
+import { buildCompactInvite, parseInviteUrl } from './domain/inviteLink';
 import { isValidRoomCode } from './domain/roomCode';
+import {
+  ROOM_CODE_REGEX,
+  VALID_TEST_SECRET_B64U,
+  confirmMutualSas,
+  copyHostInviteUrl,
+} from './test/roomTestHelpers';
 import { BroadcastChannelTransport } from './transport/BroadcastChannelTransport';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
 
-const ROOM_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
-
 describe('PULSO App integration', () => {
-  it('renders the entry screen and lets Host create a 1:1 room with celebratory code card', async () => {
+  it('renders the entry screen and lets Host create a 1:1 room with invite copy controls (no bare code copy)', async () => {
     const user = userEvent.setup();
     const hub = new InMemoryTransportHub();
     const hostTransport = hub.createTransport();
@@ -20,7 +25,7 @@ describe('PULSO App integration', () => {
     expect(screen.getByText('PULSO')).toBeInTheDocument();
     expect(screen.getByText('Converse. Conecte. Quando quiser.')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /entre ou crie uma sala/i })).toBeInTheDocument();
-    expect(screen.getByLabelText(/código da sala/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/link ou convite da sala/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/seu nome/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /entrar na sala/i })).toBeInTheDocument();
     expect(screen.getByText('ou')).toBeInTheDocument();
@@ -36,15 +41,18 @@ describe('PULSO App integration', () => {
     const createdCode = codeBadges[0].textContent?.trim() ?? '';
     expect(isValidRoomCode(createdCode)).toBe(true);
 
-    const copyCodeButton = screen.getByRole('button', { name: /^copiar código$/i });
-    expect(copyCodeButton).toBeInTheDocument();
-    const shareButton = screen.getByRole('button', { name: /compartilhar/i });
+    // No isolated bare room-code copy button in header or sidebar
+    expect(screen.queryByRole('button', { name: /copiar código/i })).not.toBeInTheDocument();
+
+    const copyInviteButton = screen.getByRole('button', { name: /^copiar convite$/i });
+    expect(copyInviteButton).toBeInTheDocument();
+    const shareButton = screen.getByRole('button', { name: /^compartilhar$/i });
     expect(shareButton).toBeInTheDocument();
     expect(screen.getAllByText(/expira em 1h/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/aguardando alguém/i)).toBeInTheDocument();
 
-    await user.click(copyCodeButton);
-    expect(screen.getByRole('button', { name: /código copiado!/i })).toBeInTheDocument();
+    await user.click(copyInviteButton);
+    expect(screen.getByRole('button', { name: /convite copiado!/i })).toBeInTheDocument();
 
     await user.click(shareButton);
     expect(screen.getAllByRole('button', { name: /link copiado!/i }).length).toBeGreaterThan(0);
@@ -54,7 +62,7 @@ describe('PULSO App integration', () => {
     expect(within(sidebar).getByText('Converse. Conecte. Quando quiser.')).toBeInTheDocument();
   });
 
-  it('connects Host and Guest, exchanges ephemeral messages bidirectionally, and blocks a 3rd intruder', async () => {
+  it('connects Host and Guest via compact invite, requires mutual SAS, exchanges messages, and blocks a 3rd intruder', async () => {
     const user = userEvent.setup();
     const hub = new InMemoryTransportHub();
 
@@ -74,21 +82,26 @@ describe('PULSO App integration', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    const parsed = parseInviteUrl(inviteUrl)!;
+    const compactInvite = buildCompactInvite(parsed.roomCode.toLowerCase(), parsed.secretKey!);
 
-    // Guest types lowercase code without hyphen and joins with custom name
-    const guestCodeInput = guest.getByLabelText(/código da sala/i) as HTMLInputElement;
-    await user.type(guestCodeInput, createdCode.replace('-', '').toLowerCase());
-    expect(guestCodeInput.value).toBe(createdCode);
+    // Guest pastes compact invite XXXX-XXXX.<secret> and joins with custom name
+    const guestInviteInput = guest.getByLabelText(/link ou convite da sala/i) as HTMLInputElement;
+    await user.click(guestInviteInput);
+    await user.paste(compactInvite);
+    expect(guestInviteInput.value).toBe(compactInvite);
 
     await user.type(guest.getByLabelText(/seu nome/i), 'João Silva');
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
-    // Both Host and Guest see 2 people online
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    // Hard Gate: both must confirm SAS before exchanging messages
+    await confirmMutualSas(user, host, guest);
 
     // Host sends a message via Enter
     const hostComposer = host.getByLabelText(/^mensagem efêmera$/i);
@@ -113,8 +126,9 @@ describe('PULSO App integration', () => {
     expect(host.getAllByText('JS').length).toBeGreaterThan(0);
     expect(guest.getAllByText('Ana').length).toBeGreaterThan(0);
 
-    // 3rd intruder tries to join the occupied 1:1 room
-    await user.type(intruder.getByLabelText(/código da sala/i), createdCode);
+    // 3rd intruder tries to join the occupied 1:1 room even with a valid invite
+    await user.click(intruder.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(intruder.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
@@ -132,7 +146,7 @@ describe('PULSO App integration', () => {
     expect(document.cookie).toBe('');
   });
 
-  it('auto-joins a Guest directly from a shared invite link URL', async () => {
+  it('auto-joins a Guest directly from a shared invite link URL and clears URL immediately', async () => {
     const user = userEvent.setup();
     const hub = new InMemoryTransportHub();
 
@@ -144,15 +158,26 @@ describe('PULSO App integration', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    const parsedUrl = new URL(inviteUrl);
+    window.history.replaceState(
+      null,
+      '',
+      `${parsedUrl.pathname}${parsedUrl.search}${parsedUrl.hash}`,
+    );
+
     const guestView = render(
       <App
         transport={hub.createTransport()}
-        initialUrl={`https://pulso.example/?room=${createdCode}#k=secret256`}
+        initialUrl={inviteUrl}
         initialLocale="pt-br"
       />,
     );
     const guest = within(guestView.container);
+
+    // URL is wiped immediately after extracting #k
+    expect(window.location.search).toBe('');
+    expect(window.location.hash).toBe('');
 
     await waitFor(() => {
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
@@ -160,20 +185,29 @@ describe('PULSO App integration', () => {
     });
   });
 
-  it('shows clear errors for malformed codes and non-existent rooms', async () => {
+  it('rejects bare Room Code without secret, malformed codes, and non-existent rooms with valid #k', async () => {
     const user = userEvent.setup();
     const hub = new InMemoryTransportHub();
 
     render(<App transport={hub.createTransport()} initialLocale="pt-br" />);
 
-    const codeInput = screen.getByLabelText(/código da sala/i);
+    const codeInput = screen.getByLabelText(/link ou convite da sala/i);
     await user.type(codeInput, 'ABC');
     await user.click(screen.getByRole('button', { name: /entrar na sala/i }));
 
     expect(screen.getByRole('alert')).toHaveTextContent(/código da sala inválido/i);
 
+    // Bare 8-char room code without #k secret is rejected client-side (SEC-003)
     await user.clear(codeInput);
     await user.type(codeInput, 'A7K9-M2P4');
+    await user.click(screen.getByRole('button', { name: /entrar na sala/i }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/convite inválido ou incompleto/i);
+
+    // Valid compact invite for non-existent room reaches server and returns room_not_found
+    await user.clear(codeInput);
+    await user.click(codeInput);
+    await user.paste(`A7K9-M2P4.${VALID_TEST_SECRET_B64U}`);
     await user.click(screen.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
@@ -187,7 +221,7 @@ describe('PULSO App integration', () => {
 
     render(<App transport={hub.createTransport()} initialLocale="pt-br" />);
 
-    const codeInput = screen.getByLabelText(/código da sala/i) as HTMLInputElement;
+    const codeInput = screen.getByLabelText(/link ou convite da sala/i) as HTMLInputElement;
     await user.click(codeInput);
     await user.paste('  a7k9 - m2p4  ');
 
@@ -196,8 +230,8 @@ describe('PULSO App integration', () => {
 
   it('clears ?room= and #k= from browser URL when auto-join fails with room_error', async () => {
     const hub = new InMemoryTransportHub();
-    const badInviteUrl = 'https://pulso.example/?room=A7K9-M2P4#k=secret256';
-    window.history.replaceState(null, '', '/?room=A7K9-M2P4#k=secret256');
+    const badInviteUrl = `https://pulso.example/?room=A7K9-M2P4#k=${VALID_TEST_SECRET_B64U}`;
+    window.history.replaceState(null, '', `/?room=A7K9-M2P4#k=${VALID_TEST_SECRET_B64U}`);
 
     render(
       <App
@@ -246,12 +280,12 @@ describe('PULSO App integration', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
     const guestView = render(
       <StrictMode>
         <App
           transport={hub.createTransport()}
-          initialUrl={`https://pulso.example/?room=${createdCode}#k=secret256`}
+          initialUrl={inviteUrl}
           initialLocale="pt-br"
         />
       </StrictMode>,

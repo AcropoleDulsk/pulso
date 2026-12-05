@@ -228,4 +228,55 @@ describe('useRuntimeInfo', () => {
       });
     });
   });
+
+  it('sanitizes turnConfigured and turnProvider from /api/runtime while stripping leaked URLs and credentials', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          runtimeMode: 'normal',
+          turnConfigured: true,
+          turnProvider: 'cloudflare',
+          turnUrls: ['turn:turn.cloudflare.com:3478'],
+          username: 'secret-user',
+          credential: 'secret-cred',
+          TURN_SECRET: 'secret-hmac',
+          token: 'secret-api-token',
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+
+    render(<Probe />);
+
+    await waitFor(() => {
+      expect(JSON.parse(screen.getByTestId('runtime').textContent!)).toEqual({
+        runtimeMode: 'normal',
+        turnConfigured: true,
+        turnProvider: 'cloudflare',
+      });
+    });
+  });
+
+  it('sanitizes override runtimeInfo in Tor mode so TURN fields never propagate', () => {
+    const onion = `http://${'e'.repeat(56)}.onion`;
+    render(
+      <Probe
+        overrideRuntimeInfo={
+          {
+            runtimeMode: 'tor',
+            torStatus: 'ready',
+            onionAddress: onion,
+            turnConfigured: true,
+            turnProvider: 'cloudflare',
+          } as RuntimeInfo
+        }
+      />,
+    );
+
+    expect(JSON.parse(screen.getByTestId('runtime').textContent!)).toEqual({
+      runtimeMode: 'tor',
+      torStatus: 'ready',
+      onionAddress: onion,
+    });
+  });
 });

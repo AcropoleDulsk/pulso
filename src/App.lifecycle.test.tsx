@@ -1,13 +1,12 @@
-import { act, render, waitFor, within } from '@testing-library/react';
+import { act, render, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ClientWsMessage, ServerWsMessage } from '../shared/protocol';
 import { ManualClock } from '../server/clock';
 import { RoomStore, type ClientSession } from '../server/roomStore';
 import { App } from './App';
+import { SAS_FORMAT_REGEX, confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { WebSocketTransport, type WebSocketLike } from './transport/WebSocketTransport';
-
-const ROOM_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 
 function createRoomStoreWsBridge(store: RoomStore) {
   const sockets: BridgeSocket[] = [];
@@ -153,7 +152,7 @@ describe('PULSO Ticket 02 UI & Session lifecycle with WebSocketTransport', () =>
     expect(host.getByText(/24-hour maximum lifetime/i)).toBeInTheDocument();
   });
 
-  it('preserves E2EE session, SAS code, and messages across a silent 30s reconnect', async () => {
+  it('preserves E2EE session, SAS code, and messages across a silent 30s reconnect with PQ/T re-key without reopening SAS modal', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 
@@ -171,9 +170,10 @@ describe('PULSO Ticket 02 UI & Session lifecycle with WebSocketTransport', () =>
     await waitFor(() => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
-    const code = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
 
-    await user.type(guest.getByLabelText(/código da sala/i), code);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
@@ -181,17 +181,13 @@ describe('PULSO Ticket 02 UI & Session lifecycle with WebSocketTransport', () =>
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
 
+    const sasBefore = await confirmMutualSas(user, host, guest);
+
     // Exchange message before network drop
     await user.type(host.getByLabelText(/^mensagem efêmera$/i), 'Mensagem antes da queda{enter}');
     await waitFor(() => {
       expect(guest.getByText('Mensagem antes da queda')).toBeInTheDocument();
     });
-
-    // Capture SAS before reconnect
-    await user.click(within(guest.getByRole('banner')).getByRole('button', { name: /cifrado ponta a ponta/i }));
-    const sasDialogBefore = await guest.findByRole('dialog');
-    const sasBefore = sasDialogBefore.textContent;
-    await user.click(within(sasDialogBefore).getByRole('button', { name: /fechar/i }));
 
     // Simulate abrupt network drop on Guest
     await act(async () => {
@@ -211,13 +207,17 @@ describe('PULSO Ticket 02 UI & Session lifecycle with WebSocketTransport', () =>
 
     await waitFor(() => {
       expect(guestHeader.querySelector('[data-connection-status="online"]')).toBeInTheDocument();
+      expect(guestHeader.querySelector('[data-e2ee-state="verified"]')).toBeInTheDocument();
     });
     expect(guest.getByText('Mensagem antes da queda')).toBeInTheDocument();
+    // Re-key does NOT reopen SAS modal
+    expect(guest.queryByRole('dialog')).not.toBeInTheDocument();
 
-    // SAS remains identical and subsequent messages decrypt with intact E2EE session
-    await user.click(within(guestHeader).getByRole('button', { name: /cifrado ponta a ponta/i }));
+    // SAS remains identical and subsequent messages decrypt with re-keyed E2EE session
+    await user.click(within(guestHeader).getByRole('button', { name: /autenticado ponta a ponta/i }));
     const sasDialogAfter = await guest.findByRole('dialog');
-    expect(sasDialogAfter.textContent).toBe(sasBefore);
+    const sasAfter = (await within(sasDialogAfter).findByText(SAS_FORMAT_REGEX)).textContent!.trim();
+    expect(sasAfter).toBe(sasBefore);
     await user.click(within(sasDialogAfter).getByRole('button', { name: /fechar/i }));
 
     await user.type(host.getByLabelText(/^mensagem efêmera$/i), 'Mensagem após reconexão{enter}');
@@ -242,9 +242,10 @@ describe('PULSO Ticket 02 UI & Session lifecycle with WebSocketTransport', () =>
     await waitFor(() => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
-    const code = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
 
-    await user.type(guest.getByLabelText(/código de la sala/i), code);
+    await user.click(guest.getByLabelText(/enlace o invitación de la sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar a la sala/i }));
 
     await waitFor(() => {
@@ -275,9 +276,10 @@ describe('PULSO Ticket 02 UI & Session lifecycle with WebSocketTransport', () =>
     await waitFor(() => {
       expect(host2.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
-    const code2 = host2.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl2 = await copyHostInviteUrl(user, host2);
 
-    await user.type(guest2.getByLabelText(/房间代码/i), code2);
+    await user.click(guest2.getByLabelText(/房间邀请链接或邀请码/i));
+    await user.paste(inviteUrl2);
     await user.click(guest2.getByRole('button', { name: /加入房间/i }));
     await waitFor(() => {
       expect(guest2.getAllByText(/2 人在线/i).length).toBeGreaterThan(0);

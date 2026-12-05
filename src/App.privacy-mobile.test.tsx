@@ -1,16 +1,16 @@
-import { act, fireEvent, render, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { FakeMediaPort } from './media/FakeMediaPort';
+import { ROOM_CODE_REGEX, confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
-
-const ROOM_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 
 async function setupConnectedRoom(options?: { locale?: 'pt-br' | 'en' | 'es' | 'zh-CN' }) {
   const user = userEvent.setup();
   const hub = new InMemoryTransportHub();
   const hostMedia = new FakeMediaPort();
+  const guestMedia = new FakeMediaPort();
 
   const hostView = render(
     <App
@@ -22,6 +22,7 @@ async function setupConnectedRoom(options?: { locale?: 'pt-br' | 'en' | 'es' | '
   const guestView = render(
     <App
       transport={hub.createTransport()}
+      mediaPort={guestMedia}
       initialLocale={options?.locale ?? 'pt-br'}
     />,
   );
@@ -37,14 +38,18 @@ async function setupConnectedRoom(options?: { locale?: 'pt-br' | 'en' | 'es' | '
   });
 
   const roomCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+  const inviteUrl = await copyHostInviteUrl(user, host);
 
-  await user.type(guest.getByLabelText(/código da sala|room code/i), roomCode);
+  await user.click(guest.getByLabelText(/link ou convite da sala|invite link or code/i));
+  await user.paste(inviteUrl);
   await user.type(guest.getByLabelText(/seu nome|your name/i), 'João');
   await user.click(guest.getByRole('button', { name: /entrar na sala|join room/i }));
 
   await waitFor(() => {
     expect(host.getAllByText(/2 pessoas online|2 people online/i).length).toBeGreaterThan(0);
   });
+
+  await confirmMutualSas(user, host, guest);
 
   return { user, hub, hostView, guestView, host, guest, roomCode, hostMedia };
 }

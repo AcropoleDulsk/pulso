@@ -1,10 +1,12 @@
 import { expect, test, type WebSocketRoute } from '@playwright/test';
 import { WebSocket } from 'ws';
+import { deriveJoinAuthKey, encodeBase64Url } from '../shared/joinAuth';
 import { WS_PROTOCOL_VERSION, type ServerWsMessage } from '../shared/protocol';
 import {
   assertServerLogsZeroTrace,
   assertZeroTrace,
   attachWsFrameAuditor,
+  confirmMutualSas,
   createIsolatedContext,
   createRoomAndGetInviteUrl,
   joinRoomViaInviteUrl,
@@ -13,7 +15,7 @@ import {
 } from './helpers/pulsoHarness';
 
 async function readSasCode(page: import('@playwright/test').Page): Promise<string> {
-  await page.getByRole('button', { name: 'Verificar código SAS' }).click();
+  await page.getByRole('button', { name: 'Autenticado ponta a ponta' }).click();
   const dialog = page.getByRole('dialog', { name: 'Verificação mútua (SAS)' });
   const sasText = (
     await dialog.getByText(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/).textContent()
@@ -49,7 +51,12 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
       const guestWsAudit = attachWsFrameAuditor(guestPage);
       await guestPage.goto(created.inviteUrl);
       await expect(guestPage.locator('header').getByText('2 pessoas online')).toBeVisible();
+      const guestCurrentUrl = new URL(guestPage.url());
+      expect(guestCurrentUrl.searchParams.has('room')).toBe(false);
+      expect(guestCurrentUrl.hash).not.toContain('k=');
       await expect(hostPage.locator('header').getByText('2 pessoas online')).toBeVisible();
+
+      const confirmedSas = await confirmMutualSas(hostPage, guestPage);
 
       const guestComposer = guestPage.getByLabel('Mensagem efêmera', { exact: true });
       await guestComposer.fill(guestMessage);
@@ -70,12 +77,13 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
 
       const hostSas = await readSasCode(hostPage);
       const guestSas = await readSasCode(guestPage);
-      expect(hostSas).toBe(guestSas);
+      expect(hostSas).toBe(confirmedSas);
+      expect(guestSas).toBe(confirmedSas);
 
-      // 3rd isolated BrowserContext attempting to join by Room Code must be rejected with room_full
+      // 3rd isolated BrowserContext attempting to join with full invite must be rejected with room_full
       const intruderPage = await intruderContext.newPage();
       await intruderPage.goto(server.baseUrl);
-      await intruderPage.getByLabel('Código da sala').fill(roomCode);
+      await intruderPage.getByLabel('Link ou convite da Sala').fill(created.inviteUrl);
       await intruderPage.getByLabel('Seu nome (opcional)').fill('Intruso');
       await intruderPage.getByRole('button', { name: 'Entrar na sala' }).click();
 
@@ -134,6 +142,7 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
       roomCode = created.roomCode;
 
       const guestPage = await joinRoomViaInviteUrl(guestContext, created.inviteUrl);
+      await confirmMutualSas(hostPage, guestPage);
 
       const hostComposer = hostPage.getByLabel('Mensagem efêmera', { exact: true });
       await hostComposer.fill(beforeDropMsg);
@@ -218,7 +227,7 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
       roomCode = created.roomCode;
 
       const guest1Page = await joinRoomViaInviteUrl(guest1Context, created.inviteUrl);
-      const sas1Host = await readSasCode(hostPage);
+      const sas1Host = await confirmMutualSas(hostPage, guest1Page);
       const sas1Guest = await readSasCode(guest1Page);
       expect(sas1Host).toBe(sas1Guest);
 
@@ -242,7 +251,7 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
       const guest2Page = await joinRoomViaInviteUrl(guest2Context, created.inviteUrl);
       await expect(hostPage.locator('header').getByText('2 pessoas online')).toBeVisible();
 
-      const sas2Host = await readSasCode(hostPage);
+      const sas2Host = await confirmMutualSas(hostPage, guest2Page);
       const sas2Guest = await readSasCode(guest2Page);
       expect(sas2Host).toBe(sas2Guest);
       expect(sas2Host).not.toBe(sas1Host);
@@ -284,10 +293,10 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
     });
   });
 
-  test('server-authoritative inactivity expiration (PULSO_INACTIVITY_MS=3500) purges both contexts', async ({
+  test('server-authoritative inactivity expiration (PULSO_INACTIVITY_MS=5500) purges both contexts', async ({
     browser,
   }) => {
-    const server = await spawnProductionServer({ PULSO_INACTIVITY_MS: '3500' });
+    const server = await spawnProductionServer({ PULSO_INACTIVITY_MS: '5500' });
     const hostContext = await createIsolatedContext(browser);
     const guestContext = await createIsolatedContext(browser);
 
@@ -302,6 +311,7 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
       roomCode = created.roomCode;
 
       const guestPage = await joinRoomViaInviteUrl(guestContext, created.inviteUrl);
+      await confirmMutualSas(hostPage, guestPage);
 
       const guestComposer = guestPage.getByLabel('Mensagem efêmera', { exact: true });
       await guestComposer.fill(secretMessage);
@@ -352,6 +362,7 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
       roomCode = created.roomCode;
 
       const guestPage = await joinRoomViaInviteUrl(guestContext, created.inviteUrl);
+      await confirmMutualSas(hostPage, guestPage);
 
       // Host opens video preview and enters call
       await hostPage.locator('header').getByRole('button', { name: 'Iniciar chamada de vídeo' }).click();
@@ -376,8 +387,14 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
       const guestStage = guestPage.locator('section[data-call-layout]');
       await expect(guestStage).toHaveAttribute('data-call-layout', 'hybrid');
 
-      // WebRTC media stream connects between isolated contexts
+      // WebRTC media stream connects between isolated contexts with active E2EE + verified DTLS
       await expect(guestStage.locator('video[aria-label="Alice"]')).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(guestStage.locator('[data-media-e2ee-state="verified"]')).toBeVisible({
+        timeout: 15_000,
+      });
+      await expect(hostStage.locator('[data-media-e2ee-state="verified"]')).toBeVisible({
         timeout: 15_000,
       });
 
@@ -469,6 +486,8 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
         guestPage.locator('header').getByRole('button', { name: 'Iniciar chamada de vídeo' }),
       ).toBeDisabled();
 
+      await confirmMutualSas(hostPage, guestPage);
+
       const hostComposer = hostPage.getByLabel('Mensagem efêmera', { exact: true });
       await hostComposer.fill(torMessage);
       await hostComposer.press('Enter');
@@ -479,6 +498,10 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
 
       // Server-side enforcement: rogue WebSocket client sending call_signal in a Tor room receives tor_video_blocked
       const rogueWsUrl = `${torServer.baseUrl.replace('http://', 'ws://')}/ws`;
+      const rogueAuthKey = await deriveJoinAuthKey(
+        encodeBase64Url(new Uint8Array(32).fill(0x91)),
+        rogueRoomCode,
+      );
       const blockedError = await new Promise<Extract<ServerWsMessage, { type: 'room_error' }>>(
         (resolve, reject) => {
           const ws = new WebSocket(rogueWsUrl);
@@ -500,6 +523,7 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
                 roomCode: rogueRoomCode,
                 displayName: 'Rogue',
                 mode: 'tor',
+                joinAuthKey: rogueAuthKey,
                 onionAddress,
               }),
             );
@@ -512,10 +536,15 @@ test.describe('PULSO Phase 2 Full-Stack Multi-Browser E2E Suite', () => {
                 JSON.stringify({
                   type: 'call_signal',
                   version: WS_PROTOCOL_VERSION,
-                  signal: {
-                    type: 'offer',
-                    fromId: msg.participant.id,
-                    payload: { type: 'offer', sdp: 'v=0' },
+                  envelope: {
+                    version: WS_PROTOCOL_VERSION,
+                    roomCode: rogueRoomCode,
+                    senderId: msg.participant.id,
+                    senderRole: 'host',
+                    seq: 1,
+                    iv: Buffer.from(new Uint8Array(12).fill(1)).toString('base64'),
+                    ciphertext: Buffer.from(new Uint8Array(24).fill(0x42)).toString('base64'),
+                    sentAt: Date.now(),
                   },
                 }),
               );

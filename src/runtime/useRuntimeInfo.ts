@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { sanitizeRuntimeInfo } from '../../shared/protocol';
 import { normalizeOnionAddress } from '../domain/onionAddress';
 import type { RuntimeInfo } from '../domain/types';
@@ -51,12 +51,16 @@ export function useRuntimeInfo(
   override?: RuntimeInfo,
   options?: UseRuntimeInfoOptions,
 ): RuntimeInfo {
+  const sanitizedOverride = useMemo(
+    () => (override ? sanitizeRuntimeInfo(override) : undefined),
+    [override],
+  );
   const onionOriginRuntime = resolveOnionOriginRuntime(options);
   const [fetchedRuntime, setFetchedRuntime] = useState<RuntimeInfo>(DEFAULT_RUNTIME_INFO);
   const pollIntervalMs = options?.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
 
   useEffect(() => {
-    if (override || onionOriginRuntime || typeof fetch !== 'function') {
+    if (sanitizedOverride || onionOriginRuntime || typeof fetch !== 'function') {
       return;
     }
 
@@ -130,7 +134,7 @@ export function useRuntimeInfo(
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
     };
-  }, [Boolean(override), Boolean(onionOriginRuntime), pollIntervalMs]);
+  }, [Boolean(sanitizedOverride), Boolean(onionOriginRuntime), pollIntervalMs]);
 
-  return override ?? onionOriginRuntime ?? fetchedRuntime;
+  return sanitizedOverride ?? onionOriginRuntime ?? fetchedRuntime;
 }

@@ -1,10 +1,9 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
-
-const ROOM_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 
 describe('PULSO i18n and Dark Theme integration', () => {
   afterEach(() => {
@@ -101,7 +100,7 @@ describe('PULSO i18n and Dark Theme integration', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(baseTime);
 
-    const user = userEvent.setup();
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     const hub = new InMemoryTransportHub();
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
 
@@ -122,16 +121,19 @@ describe('PULSO i18n and Dark Theme integration', () => {
         expect(host.getByText(/your room has been created!/i)).toBeInTheDocument();
       });
 
-      const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+      const inviteUrl = await copyHostInviteUrl(user, host);
 
       // Guest joins anonymously in zh-CN -> default name "访客"
-      await user.type(guest.getByLabelText(/房间代码/i), createdCode);
+      await user.click(guest.getByLabelText(/房间邀请链接或邀请码/i));
+      await user.paste(inviteUrl);
       await user.click(guest.getByRole('button', { name: /加入房间/i }));
 
       await waitFor(() => {
         expect(host.getAllByText(/2 people online/i).length).toBeGreaterThan(0);
         expect(guest.getAllByText(/2 人在线/i).length).toBeGreaterThan(0);
       });
+
+      await confirmMutualSas(user, host, guest);
 
       // Host sees Guest's localized anonymous name "访客", Guest sees Host's "Guest"
       expect(host.getByText('访客')).toBeInTheDocument();
@@ -198,13 +200,16 @@ describe('PULSO i18n and Dark Theme integration', () => {
       expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
     });
 
-    const createdCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
-    await user.type(guest.getByLabelText(/código da sala/i), createdCode);
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
     await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
     await waitFor(() => {
       expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     // Exchange one own message and one received message to verify bubble styles
     await user.type(host.getByLabelText(/^mensagem efêmera$/i), 'Minha mensagem{enter}');

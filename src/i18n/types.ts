@@ -51,6 +51,8 @@ export interface TranslationDictionary {
     mediaUnavailable: string;
     mediaConnectionFailed: string;
     mediaConnectionFailedNoTurn: string;
+    mediaDtlsFingerprintMismatch: string;
+    mediaE2eeUnsupported: string;
     screenShareDenied: string;
   };
   room: {
@@ -64,6 +66,8 @@ export interface TranslationDictionary {
     codeCopied: string;
     copyLink: string;
     linkCopied: string;
+    copyCompactInvite: string;
+    compactInviteCopied: string;
     share: string;
     participants: string;
     aboutRoom: string;
@@ -116,6 +120,9 @@ export interface TranslationDictionary {
   };
   e2ee: {
     protectedBadge: string;
+    verifiedBadge: string;
+    pendingBadge: string;
+    waitingBadge: string;
     verifyAction: string;
     sasTitle: string;
     sasDescription: string;
@@ -124,6 +131,19 @@ export interface TranslationDictionary {
     sasMismatchWarning: string;
     sasLinkSecretActive: string;
     sasManualModeHint: string;
+    sasConfirmButton: string;
+    sasRejectButton: string;
+    sasBothConfirmed: string;
+    pendingBanner: string;
+    waitingPeerSasConfirmation: string;
+    reopenSasModal: string;
+    composerWaitingPeer: string;
+    composerHandshaking: string;
+    composerAwaitingSas: string;
+    videoBlockedUntilSas: string;
+    mitmBlockedTitle: string;
+    mitmBlockedBody: string;
+    mitmBlockedAction: string;
     close: string;
   };
   inactivity: {
@@ -169,6 +189,11 @@ export interface TranslationDictionary {
     peerMuted: (name: string) => string;
     peerCameraOff: (name: string) => string;
     peerLeftCall: (name: string) => string;
+    mediaE2eeVerifiedBadge: string;
+    mediaE2eeVerifyingBadge: string;
+    mediaE2eeBlockedBadge: string;
+    previewMediaE2eeReady: string;
+    previewMediaE2eeBlocked: string;
   };
   torMode: {
     badge: string;
@@ -185,6 +210,10 @@ export interface TranslationDictionary {
   tunnel: {
     badge: (provider: string) => string;
     transparencyNotice: (provider: string) => string;
+  };
+  turn: {
+    badge: (provider?: string) => string;
+    transparencyNotice: (provider?: string) => string;
   };
   privacy: {
     settingsTitle: string;

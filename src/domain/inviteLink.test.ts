@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { buildInviteUrl, parseInviteUrl } from './inviteLink';
+import {
+  buildCompactInvite,
+  buildInviteUrl,
+  parseInviteInput,
+  parseInviteUrl,
+} from './inviteLink';
 
 describe('inviteLink domain utilities', () => {
   it('builds a standard invite URL with room code and secret fragment', () => {
@@ -114,5 +119,53 @@ describe('inviteLink domain utilities', () => {
         publicOrigin: 'javascript:alert(1)',
       }),
     ).toBe('http://127.0.0.1:3001/?room=A7K9-M2P4#k=sec123');
+  });
+
+  it('builds and parses compact invites, full URLs, code-only inputs, and rejects malformed inputs', () => {
+    const compact = buildCompactInvite('a7k9m2p4', 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE');
+    expect(compact).toBe('A7K9-M2P4.AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE');
+
+    expect(parseInviteInput(`  ${compact}  `)).toEqual({
+      roomCode: 'A7K9-M2P4',
+      secretKey: 'AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE',
+      mode: 'normal',
+      source: 'compact',
+    });
+
+    expect(parseInviteInput('  a7k9 m2p4 . Secret_Case-123  ')).toEqual({
+      roomCode: 'A7K9-M2P4',
+      secretKey: 'Secret_Case-123',
+      mode: 'normal',
+      source: 'compact',
+    });
+
+    expect(parseInviteInput('https://pulso.example/?room=x9k2p7m4#k=secretKey123')).toEqual({
+      roomCode: 'X9K2-P7M4',
+      secretKey: 'secretKey123',
+      mode: 'normal',
+      onionAddress: undefined,
+      source: 'url',
+    });
+
+    expect(parseInviteInput('https://pulso.example/?room=x9k2p7m4')).toEqual({
+      roomCode: 'X9K2-P7M4',
+      secretKey: undefined,
+      mode: 'normal',
+      onionAddress: undefined,
+      source: 'url',
+    });
+
+    expect(parseInviteInput('a7k9-m2p4')).toEqual({
+      roomCode: 'A7K9-M2P4',
+      secretKey: undefined,
+      mode: 'normal',
+      source: 'code_only',
+    });
+
+    expect(parseInviteInput('')).toBeNull();
+    expect(parseInviteInput('   ')).toBeNull();
+    expect(parseInviteInput('BAD0-CODE.secret')).toBeNull();
+    expect(parseInviteInput('A7K9-M2P4.')).toBeNull();
+    expect(parseInviteInput('not-an-invite')).toBeNull();
   });
 });

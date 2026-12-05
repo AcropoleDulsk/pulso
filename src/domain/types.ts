@@ -1,5 +1,7 @@
 import type {
   CallSignal,
+  CallSignalType,
+  E2eeSuite,
   IceServerConfig,
   Participant,
   ParticipantRole,
@@ -7,11 +9,14 @@ import type {
   RoomExpiryReason,
   RoomMode,
   RuntimeInfo,
+  TurnProvider,
   WireEncryptedEnvelope,
 } from '../../shared/protocol';
 
 export type {
   CallSignal,
+  CallSignalType,
+  E2eeSuite,
   IceServerConfig,
   Participant,
   ParticipantRole,
@@ -19,6 +24,7 @@ export type {
   RoomExpiryReason,
   RoomMode,
   RuntimeInfo,
+  TurnProvider,
   WireEncryptedEnvelope,
 };
 
@@ -53,6 +59,7 @@ export type TransportEvent =
   | {
       type: 'room_joined';
       roomCode: string;
+      roomSessionId?: string;
       participant: Participant;
       participants: Participant[];
       mode: RoomMode;
@@ -77,8 +84,37 @@ export type TransportEvent =
   | {
       type: 'key_exchange';
       senderId: string;
+      suite?: E2eeSuite;
       publicKeyJwk: JsonWebKey;
-      hasSecret?: boolean;
+      mlkemEncapsulationKey?: string;
+      mlkemCiphertext?: string;
+    }
+  | {
+      type: 'key_confirm';
+      senderId: string;
+      epoch: number;
+      macTag: string;
+    }
+  | {
+      type: 'sas_confirm';
+      senderId: string;
+      macTag: string;
+    }
+  | {
+      type: 'sas_reject';
+      senderId: string;
+      macTag?: string;
+    }
+  | {
+      type: 'rekey_exchange';
+      senderId: string;
+      suite: E2eeSuite;
+      epoch: number;
+      rekeyNonce: string;
+      publicKeyJwk: JsonWebKey;
+      mlkemEncapsulationKey?: string;
+      mlkemCiphertext?: string;
+      authTag: string;
     }
   | {
       type: 'typing';
@@ -87,7 +123,7 @@ export type TransportEvent =
     }
   | {
       type: 'call_signal';
-      signal: CallSignal;
+      envelope: EncryptedEnvelope;
     }
   | {
       type: 'activity_reset';
@@ -109,6 +145,7 @@ export type TransportEvent =
   | {
       type: 'reconnected';
       roomCode: string;
+      roomSessionId?: string;
       participant: Participant;
       participants: Participant[];
       mode: RoomMode;

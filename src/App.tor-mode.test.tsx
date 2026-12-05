@@ -1,13 +1,13 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { TransportEvent } from './domain/types';
 import { FakeMediaPort } from './media/FakeMediaPort';
+import { confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
 import type { RoomTransport } from './transport/RoomTransport';
 
-const ROOM_CODE_REGEX = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{4}$/;
 const V3_ONION_REGEX = /[a-z2-7]{56}\.onion/;
 const REAL_ONION = `http://${'p'.repeat(56)}.onion`;
 
@@ -124,6 +124,10 @@ describe('PULSO Tor Mode, Honest Normal Runtime Guidance & Strict MediaPort Bloc
           : baseHostTransport.leaveRoom(),
       sendEncryptedMessage: (e) => baseHostTransport.sendEncryptedMessage(e),
       sendKeyExchange: (k, opts) => baseHostTransport.sendKeyExchange(k, opts),
+      sendKeyConfirm: (p) => baseHostTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p) => baseHostTransport.sendSasConfirm!(p),
+      sendSasReject: (p) => baseHostTransport.sendSasReject!(p),
+      sendRekeyExchange: (p) => baseHostTransport.sendRekeyExchange!(p),
       setTyping: (t) => baseHostTransport.setTyping(t),
       sendCallSignal: (s) => baseHostTransport.sendCallSignal(s),
       notifyActivity: () => baseHostTransport.notifyActivity(),
@@ -226,6 +230,8 @@ describe('PULSO Tor Mode, Honest Normal Runtime Guidance & Strict MediaPort Bloc
       expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     });
 
+    await confirmMutualSas(user, host, guest);
+
     expect(within(guest.getByRole('banner')).getByText(/modo tor/i)).toBeInTheDocument();
     expect(guest.getByText(/conectado via modo tor/i)).toBeInTheDocument();
     expect(guest.getByText(/safer.*safest/i)).toBeInTheDocument();
@@ -254,6 +260,10 @@ describe('PULSO Tor Mode, Honest Normal Runtime Guidance & Strict MediaPort Bloc
           : baseHostTransport.leaveRoom(),
       sendEncryptedMessage: (e) => baseHostTransport.sendEncryptedMessage(e),
       sendKeyExchange: (k, opts) => baseHostTransport.sendKeyExchange(k, opts),
+      sendKeyConfirm: (p) => baseHostTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p) => baseHostTransport.sendSasConfirm!(p),
+      sendSasReject: (p) => baseHostTransport.sendSasReject!(p),
+      sendRekeyExchange: (p) => baseHostTransport.sendRekeyExchange!(p),
       setTyping: (t) => baseHostTransport.setTyping(t),
       sendCallSignal: (s) => baseHostTransport.sendCallSignal(s),
       notifyActivity: () => baseHostTransport.notifyActivity(),
@@ -289,13 +299,13 @@ describe('PULSO Tor Mode, Honest Normal Runtime Guidance & Strict MediaPort Bloc
       expect(host.getByText(/your room has been created!/i)).toBeInTheDocument();
     });
 
-    const roomCode = host.getAllByText(ROOM_CODE_REGEX)[0].textContent!.trim();
+    const inviteUrl = await copyHostInviteUrl(user, host);
 
     const guestView = render(
       <App
         transport={hub.createTransport()}
         mediaPort={guestMedia}
-        initialUrl={`${REAL_ONION}/?room=${roomCode}&mode=tor`}
+        initialUrl={inviteUrl}
         initialLocale="en"
         runtimeInfo={{ runtimeMode: 'tor', torStatus: 'ready', onionAddress: REAL_ONION }}
       />,
@@ -305,6 +315,8 @@ describe('PULSO Tor Mode, Honest Normal Runtime Guidance & Strict MediaPort Bloc
     await waitFor(() => {
       expect(guest.getAllByText(/2 people online/i).length).toBeGreaterThan(0);
     });
+
+    await confirmMutualSas(user, host, guest);
 
     const hostHeader = host.getByRole('banner');
     const hostVideoBtn = within(hostHeader).getByRole('button', { name: /start video call/i });
@@ -326,10 +338,15 @@ describe('PULSO Tor Mode, Honest Normal Runtime Guidance & Strict MediaPort Bloc
     hostListeners.forEach((listener) =>
       listener({
         type: 'call_signal',
-        signal: {
-          type: 'media_state',
-          fromId: 'rogue-peer',
-          payload: { inCall: true, micEnabled: true, cameraEnabled: true, screenSharing: false },
+        envelope: {
+          version: 2,
+          roomCode: 'T7R2-M9P4',
+          senderId: 'rogue-peer',
+          senderRole: 'guest',
+          seq: 1,
+          iv: 'AAAAAAAAAAAAAAAA',
+          ciphertext: 'Y2lwaGVy',
+          sentAt: Date.now(),
         },
       }),
     );

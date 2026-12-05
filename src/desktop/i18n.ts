@@ -1,5 +1,6 @@
 import type { Locale } from '../domain/types';
-import type { TorBootstrapPhase } from './types';
+import type { TurnPresetId } from './turnPresets';
+import type { TorBootstrapPhase, TurnNegotiatedProtocol } from './types';
 
 export interface DesktopDictionary {
   flavorTorTitle: string;
@@ -56,12 +57,33 @@ export interface DesktopDictionary {
     startWithTunnelButton: string;
     startLocalOnlyButton: string;
     advancedOptionsToggle: string;
+    turnPresetGroupLabel: string;
     turnRamNotice: string;
+    turnMetadataNotice: string;
     turnUrlsLabel: string;
     turnUrlsPlaceholder: string;
     turnUsernameLabel: string;
     turnCredentialLabel: string;
     turnSecretLabel: string;
+    cloudflareAuthModeLabel: string;
+    cloudflareAuthManualLabel: string;
+    cloudflareAuthApiLabel: string;
+    cloudflareApiHint: string;
+    cloudflareTurnKeyIdLabel: string;
+    cloudflareTurnKeyIdPlaceholder: string;
+    cloudflareApiTokenLabel: string;
+    cloudflareApiTokenPlaceholder: string;
+    cloudflareCredentialsRequiredError: string;
+    turnPresets: Record<TurnPresetId, { label: string; hint: string; urlsPlaceholder?: string }>;
+    testTurnButton: string;
+    testingTurnButton: string;
+    turnProbeSuccess: (protocol: TurnNegotiatedProtocol, latencyMs: number) => string;
+    turnProbeInvalidUrl: string;
+    turnProbeAuthFailed: string;
+    turnProbeTimeoutOrBlocked: string;
+    turnProbeUnavailable: string;
+    turnProbeCloudflareInvalidCredentials: string;
+    turnProbeCloudflareNetworkError: string;
     tunnelActiveBadge: string;
     tunnelErrorNotice: (message: string) => string;
     localOnlyReadyNotice: string;
@@ -137,12 +159,62 @@ const PT_BR: DesktopDictionary = {
     startWithTunnelButton: 'Iniciar Instância com Túnel',
     startLocalOnlyButton: 'Iniciar apenas local',
     advancedOptionsToggle: 'Opções avançadas (TURN externo em RAM)',
-    turnRamNotice: 'Credenciais TURN ficam apenas em RAM e seguem via stdin para o processo local, sem gravação em disco.',
-    turnUrlsLabel: 'URLs TURN (separadas por vírgula)',
+    turnPresetGroupLabel: 'Preset TURN em RAM',
+    turnRamNotice: 'URLs e credenciais TURN permanecem apenas em RAM (nunca persistidas em disco) e seguem via stdin para a Instância local.',
+    turnMetadataNotice: 'Apenas a Chamada de Vídeo usa o TURN configurado: o operador do TURN observa endereços IP, horários e volume de tráfego, sem acessar o conteúdo cifrado ponta a ponta.',
+    turnUrlsLabel: 'URLs TURN (separadas por vírgula ou quebra de linha)',
     turnUrlsPlaceholder: 'turn:turn.exemplo.org:3478,turns:turn.exemplo.org:5349',
-    turnUsernameLabel: 'Usuário TURN (opcional)',
-    turnCredentialLabel: 'Credencial TURN (opcional)',
-    turnSecretLabel: 'Segredo compartilhado TURN_SECRET (opcional)',
+    turnUsernameLabel: 'Usuário TURN',
+    turnCredentialLabel: 'Credencial TURN',
+    turnSecretLabel: 'Segredo compartilhado TURN_SECRET',
+    cloudflareAuthModeLabel: 'Modo de credencial Cloudflare',
+    cloudflareAuthManualLabel: 'Usuário e credencial prontos',
+    cloudflareAuthApiLabel: 'Gerar sob demanda (TURN Key ID + API Token)',
+    cloudflareApiHint:
+      'A Instância consulta a API da Cloudflare Realtime TURN apenas ao iniciar ou ao clicar em "Testar conectividade TURN", mantendo TURN Key ID e API Token somente em RAM.',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID (Cloudflare)',
+    cloudflareTurnKeyIdPlaceholder: 'Ex.: 2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token (Cloudflare)',
+    cloudflareApiTokenPlaceholder: 'Token da chave TURN Realtime',
+    cloudflareCredentialsRequiredError:
+      'Informe um TURN Key ID e um API Token válidos da Cloudflare antes de iniciar a Instância.',
+    turnPresets: {
+      none: {
+        label: 'Nenhum (apenas STUN P2P)',
+        hint: 'Padrão sem TURN externo. A Chamada de Vídeo tenta conexão direta P2P.',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN (1.000 GB/mês)',
+        hint: 'Pré-preenche os endpoints Anycast da Cloudflare para credenciais manuais ou geração efêmera sob demanda em RAM.',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: 'coturn próprio (TURN_SECRET)',
+        hint: 'Para servidor coturn auto-hospedado com credenciais efêmeras via segredo compartilhado TURN_SECRET.',
+        urlsPlaceholder: 'turn:turn.seudominio.com:3478?transport=udp,turns:turn.seudominio.com:5349?transport=tcp',
+      },
+      generic: {
+        label: 'TURN genérico (Metered / ExpressTURN)',
+        hint: 'Para serviços TURN compatíveis com URLs, usuário e credencial estática em RAM.',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
+    testTurnButton: 'Testar conectividade TURN',
+    testingTurnButton: 'Testando conectividade TURN…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `Conectividade TURN confirmada: candidato relay alocado via ${protocol} em ${latencyMs} ms.`,
+    turnProbeInvalidUrl:
+      'URL TURN malformada ou esquema não suportado. Use apenas endereços turn: ou turns: válidos (ex.: turn:servidor:3478?transport=udp).',
+    turnProbeAuthFailed:
+      'Falha de autenticação no servidor TURN: verifique a credencial ou o segredo TURN_SECRET informado.',
+    turnProbeTimeoutOrBlocked:
+      'Tempo limite esgotado ou bloqueio de rede/firewall: não foi possível alocar um candidato relay no servidor TURN.',
+    turnProbeUnavailable:
+      'WebRTC indisponível neste componente visual para testar a alocação relay agora.',
+    turnProbeCloudflareInvalidCredentials:
+      'TURN Key ID ou API Token da Cloudflare inválido ou rejeitado pela API Realtime TURN.',
+    turnProbeCloudflareNetworkError:
+      'Erro de rede ao consultar a API da Cloudflare Realtime TURN. Verifique sua conexão e tente novamente.',
     tunnelActiveBadge: 'Túnel Cloudflare ativo',
     tunnelErrorNotice: (message) => `Túnel indisponível (${message}). A Instância segue acessível localmente em 127.0.0.1.`,
     localOnlyReadyNotice: 'Instância local ativa sem túnel externo. Abra a Sala no navegador padrão.',
@@ -218,12 +290,62 @@ const EN: DesktopDictionary = {
     startWithTunnelButton: 'Start Instance with Tunnel',
     startLocalOnlyButton: 'Start local only',
     advancedOptionsToggle: 'Advanced options (RAM-only external TURN)',
-    turnRamNotice: 'TURN credentials stay strictly in RAM and pass via stdin to the local process without touching disk.',
-    turnUrlsLabel: 'TURN URLs (comma-separated)',
+    turnPresetGroupLabel: 'RAM-only TURN preset',
+    turnRamNotice: 'TURN URLs and credentials stay strictly in RAM (never persisted to disk) and pass via stdin to the local Instance.',
+    turnMetadataNotice: 'Only Video Calls use the configured TURN relay: the TURN operator observes IP addresses, timestamps, and traffic volume, without accessing end-to-end encrypted content.',
+    turnUrlsLabel: 'TURN URLs (comma or newline separated)',
     turnUrlsPlaceholder: 'turn:turn.example.org:3478,turns:turn.example.org:5349',
-    turnUsernameLabel: 'TURN username (optional)',
-    turnCredentialLabel: 'TURN credential (optional)',
-    turnSecretLabel: 'Shared secret TURN_SECRET (optional)',
+    turnUsernameLabel: 'TURN username',
+    turnCredentialLabel: 'TURN credential',
+    turnSecretLabel: 'Shared secret TURN_SECRET',
+    cloudflareAuthModeLabel: 'Cloudflare credential mode',
+    cloudflareAuthManualLabel: 'Manual username & credential',
+    cloudflareAuthApiLabel: 'Generate on demand (TURN Key ID + API Token)',
+    cloudflareApiHint:
+      'The Instance queries the Cloudflare Realtime TURN API only when starting or clicking "Test TURN connectivity", keeping TURN Key ID and API Token strictly in RAM.',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID (Cloudflare)',
+    cloudflareTurnKeyIdPlaceholder: 'e.g. 2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token (Cloudflare)',
+    cloudflareApiTokenPlaceholder: 'Realtime TURN key API token',
+    cloudflareCredentialsRequiredError:
+      'Enter a valid Cloudflare TURN Key ID and API Token before starting the Instance.',
+    turnPresets: {
+      none: {
+        label: 'None (STUN P2P only)',
+        hint: 'Default without external TURN. Video Calls attempt direct P2P connections.',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN (1,000 GB/month)',
+        hint: 'Pre-fills Cloudflare Anycast endpoints for manual credentials or on-demand ephemeral API generation in RAM.',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: 'Self-hosted coturn (TURN_SECRET)',
+        hint: 'For your own coturn server using ephemeral credentials derived from shared TURN_SECRET.',
+        urlsPlaceholder: 'turn:turn.yourdomain.com:3478?transport=udp,turns:turn.yourdomain.com:5349?transport=tcp',
+      },
+      generic: {
+        label: 'Generic TURN (Metered / ExpressTURN)',
+        hint: 'For TURN services using URLs, username, and static credential in RAM.',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
+    testTurnButton: 'Test TURN connectivity',
+    testingTurnButton: 'Testing TURN connectivity…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `TURN connectivity confirmed: relay candidate allocated over ${protocol} in ${latencyMs} ms.`,
+    turnProbeInvalidUrl:
+      'Malformed TURN URL or unsupported scheme. Use only valid turn: or turns: addresses (e.g., turn:server:3478?transport=udp).',
+    turnProbeAuthFailed:
+      'TURN server authentication failed: verify the credentials or TURN_SECRET entered.',
+    turnProbeTimeoutOrBlocked:
+      'Timed out or blocked by network/firewall: unable to allocate a relay candidate on the TURN server.',
+    turnProbeUnavailable:
+      'WebRTC is unavailable in this runtime to test relay allocation right now.',
+    turnProbeCloudflareInvalidCredentials:
+      'Invalid Cloudflare TURN Key ID or API Token rejected by the Realtime TURN API.',
+    turnProbeCloudflareNetworkError:
+      'Network error while querying the Cloudflare Realtime TURN API. Check your connection and try again.',
     tunnelActiveBadge: 'Cloudflare tunnel active',
     tunnelErrorNotice: (message) => `Tunnel unavailable (${message}). The Instance remains accessible locally at 127.0.0.1.`,
     localOnlyReadyNotice: 'Local Instance active without external tunnel. Open the Room in your default browser.',
@@ -299,12 +421,62 @@ const ES: DesktopDictionary = {
     startWithTunnelButton: 'Iniciar Instancia con Túnel',
     startLocalOnlyButton: 'Iniciar solo local',
     advancedOptionsToggle: 'Opciones avanzadas (TURN externo en RAM)',
-    turnRamNotice: 'Las credenciales TURN permanecen solo en RAM y se envían por stdin al proceso local, sin guardarse en disco.',
-    turnUrlsLabel: 'URLs TURN (separadas por coma)',
+    turnPresetGroupLabel: 'Preajuste TURN en RAM',
+    turnRamNotice: 'Las URLs y credenciales TURN permanecen solo en RAM (nunca se guardan en disco) y se envían por stdin a la Instancia local.',
+    turnMetadataNotice: 'Solo la Videollamada usa el TURN configurado: el operador del TURN observa direcciones IP, horarios y volumen de tráfico, sin acceder al contenido cifrado de extremo a extremo.',
+    turnUrlsLabel: 'URLs TURN (separadas por coma o salto de línea)',
     turnUrlsPlaceholder: 'turn:turn.ejemplo.org:3478,turns:turn.ejemplo.org:5349',
-    turnUsernameLabel: 'Usuario TURN (opcional)',
-    turnCredentialLabel: 'Credencial TURN (opcional)',
-    turnSecretLabel: 'Secreto compartido TURN_SECRET (opcional)',
+    turnUsernameLabel: 'Usuario TURN',
+    turnCredentialLabel: 'Credencial TURN',
+    turnSecretLabel: 'Secreto compartido TURN_SECRET',
+    cloudflareAuthModeLabel: 'Modo de credencial Cloudflare',
+    cloudflareAuthManualLabel: 'Usuario y credencial listos',
+    cloudflareAuthApiLabel: 'Generar bajo demanda (TURN Key ID + API Token)',
+    cloudflareApiHint:
+      'La Instancia consulta la API de Cloudflare Realtime TURN solo al iniciar o al pulsar "Probar conectividad TURN", manteniendo TURN Key ID y API Token únicamente en RAM.',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID (Cloudflare)',
+    cloudflareTurnKeyIdPlaceholder: 'Ej.: 2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token (Cloudflare)',
+    cloudflareApiTokenPlaceholder: 'Token de la clave TURN Realtime',
+    cloudflareCredentialsRequiredError:
+      'Ingresa un TURN Key ID y un API Token válidos de Cloudflare antes de iniciar la Instancia.',
+    turnPresets: {
+      none: {
+        label: 'Ninguno (solo STUN P2P)',
+        hint: 'Predeterminado sin TURN externo. La Videollamada intenta conexión directa P2P.',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN (1.000 GB/mes)',
+        hint: 'Prellena los endpoints Anycast de Cloudflare para credenciales manuales o generación efímera bajo demanda en RAM.',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: 'coturn propio (TURN_SECRET)',
+        hint: 'Para servidor coturn autoalojado con credenciales efímeras generadas con TURN_SECRET.',
+        urlsPlaceholder: 'turn:turn.tudominio.com:3478?transport=udp,turns:turn.tudominio.com:5349?transport=tcp',
+      },
+      generic: {
+        label: 'TURN genérico (Metered / ExpressTURN)',
+        hint: 'Para servicios TURN compatibles con URLs, usuario y credencial estática en RAM.',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
+    testTurnButton: 'Probar conectividad TURN',
+    testingTurnButton: 'Probando conectividad TURN…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `Conectividad TURN confirmada: candidato relay asignado vía ${protocol} en ${latencyMs} ms.`,
+    turnProbeInvalidUrl:
+      'URL TURN malformada o esquema no admitido. Usa solo direcciones turn: o turns: válidas (ej.: turn:servidor:3478?transport=udp).',
+    turnProbeAuthFailed:
+      'Error de autenticación en el servidor TURN: verifica las credenciales o el secreto TURN_SECRET ingresado.',
+    turnProbeTimeoutOrBlocked:
+      'Tiempo de espera agotado o bloqueo de red/firewall: no se pudo asignar un candidato relay en el servidor TURN.',
+    turnProbeUnavailable:
+      'WebRTC no está disponible en este entorno para probar la asignación relay ahora.',
+    turnProbeCloudflareInvalidCredentials:
+      'TURN Key ID o API Token de Cloudflare inválido o rechazado por la API Realtime TURN.',
+    turnProbeCloudflareNetworkError:
+      'Error de red al consultar la API de Cloudflare Realtime TURN. Verifica tu conexión e inténtalo de nuevo.',
     tunnelActiveBadge: 'Túnel Cloudflare activo',
     tunnelErrorNotice: (message) => `Túnel no disponible (${message}). La Instancia sigue accesible localmente en 127.0.0.1.`,
     localOnlyReadyNotice: 'Instancia local activa sin túnel externo. Abre la Sala en tu navegador predeterminado.',
@@ -380,12 +552,62 @@ const ZH_CN: DesktopDictionary = {
     startWithTunnelButton: '启动实例并开启隧道',
     startLocalOnlyButton: '仅本地启动',
     advancedOptionsToggle: '高级选项（仅内存中的外部 TURN）',
-    turnRamNotice: 'TURN 凭据仅保留在内存中并通过 stdin 传递给本地进程，绝不写入磁盘。',
-    turnUrlsLabel: 'TURN URL（逗号分隔）',
+    turnPresetGroupLabel: '仅内存 TURN 预设',
+    turnRamNotice: 'TURN URL 和凭据仅保留在内存中（绝不写入磁盘），并通过 stdin 传递给本地实例。',
+    turnMetadataNotice: '仅视频通话会使用所配置的 TURN 中继：TURN 运营方可观测 IP 地址、连接时间与流量大小，但无法访问端到端加密内容。',
+    turnUrlsLabel: 'TURN URL（逗号或换行分隔）',
     turnUrlsPlaceholder: 'turn:turn.example.org:3478,turns:turn.example.org:5349',
-    turnUsernameLabel: 'TURN 用户名（可选）',
-    turnCredentialLabel: 'TURN 凭据（可选）',
-    turnSecretLabel: 'TURN_SECRET 共享密钥（可选）',
+    turnUsernameLabel: 'TURN 用户名',
+    turnCredentialLabel: 'TURN 凭据',
+    turnSecretLabel: '共享密钥 TURN_SECRET',
+    cloudflareAuthModeLabel: 'Cloudflare 凭据模式',
+    cloudflareAuthManualLabel: '手动输入用户名与凭据',
+    cloudflareAuthApiLabel: '按需生成（TURN Key ID + API Token）',
+    cloudflareApiHint:
+      '仅在启动实例或点击“测试 TURN 连通性”时才向 Cloudflare Realtime TURN API 请求临时凭据，TURN Key ID 和 API Token 仅保留在内存中。',
+    cloudflareTurnKeyIdLabel: 'TURN Key ID（Cloudflare）',
+    cloudflareTurnKeyIdPlaceholder: '例如：2b9c5ee75e3a45f034f2a9d688661035',
+    cloudflareApiTokenLabel: 'API Token（Cloudflare）',
+    cloudflareApiTokenPlaceholder: 'Realtime TURN 密钥 API Token',
+    cloudflareCredentialsRequiredError:
+      '启动实例前请先输入有效的 Cloudflare TURN Key ID 和 API Token。',
+    turnPresets: {
+      none: {
+        label: '无（仅 STUN P2P）',
+        hint: '默认不使用外部 TURN，视频通话将尝试直接 P2P 连接。',
+      },
+      cloudflare: {
+        label: 'Cloudflare Realtime TURN（1,000 GB/月）',
+        hint: '预填 Cloudflare Anycast 节点，支持手动凭据或仅在内存中按需生成临时凭据。',
+        urlsPlaceholder: 'turn:turn.cloudflare.com:3478?transport=udp,turns:turn.cloudflare.com:5349?transport=tcp',
+      },
+      coturn: {
+        label: '自建 coturn（TURN_SECRET）',
+        hint: '适用于自建 coturn 服务器，使用共享密钥 TURN_SECRET 生成临时凭据。',
+        urlsPlaceholder: 'turn:turn.yourdomain.com:3478?transport=udp,turns:turn.yourdomain.com:5349?transport=tcp',
+      },
+      generic: {
+        label: '通用 TURN（Metered / ExpressTURN）',
+        hint: '适用于使用 URL、用户名和静态凭据的 TURN 服务（仅保留在内存中）。',
+        urlsPlaceholder: 'turn:global.relay.metered.ca:80,turns:global.relay.metered.ca:443?transport=tcp',
+      },
+    },
+    testTurnButton: '测试 TURN 连通性',
+    testingTurnButton: '正在测试 TURN 连通性…',
+    turnProbeSuccess: (protocol, latencyMs) =>
+      `TURN 连通性已确认：已通过 ${protocol} 分配 relay 候选，延迟 ${latencyMs} ms。`,
+    turnProbeInvalidUrl:
+      'TURN URL 格式无效或协议不受支持。请仅使用有效的 turn: 或 turns: 地址（例如：turn:server:3478?transport=udp）。',
+    turnProbeAuthFailed:
+      'TURN 服务器认证失败：请检查填写的凭据或 TURN_SECRET。',
+    turnProbeTimeoutOrBlocked:
+      '连接超时或被网络/防火墙拦截：无法在 TURN 服务器上分配 relay 候选。',
+    turnProbeUnavailable:
+      '当前运行环境不支持 WebRTC，暂时无法测试 relay 分配。',
+    turnProbeCloudflareInvalidCredentials:
+      'Cloudflare TURN Key ID 或 API Token 无效，或被 Realtime TURN API 拒绝。',
+    turnProbeCloudflareNetworkError:
+      '请求 Cloudflare Realtime TURN API 时发生网络错误，请检查网络连接后重试。',
     tunnelActiveBadge: 'Cloudflare 隧道运行中',
     tunnelErrorNotice: (message) => `隧道不可用（${message}）。实例仍可在本地 127.0.0.1 访问。`,
     localOnlyReadyNotice: '本地实例已启动（未开启外部隧道）。请在默认浏览器中打开房间。',

@@ -11,6 +11,7 @@ import {
   TorController,
   createEphemeralTorDataDir,
   purgeStaleTorDataDirs,
+  redactSensitiveNetworkInfo,
   type TorBridgeMode,
   type TorControllerOptions,
   type TorControllerState,
@@ -43,6 +44,7 @@ export interface StartTorServerOptions {
   staticDir?: string;
   clock?: Clock;
   waitForReady?: boolean;
+  interactive?: boolean;
   registerSignals?: boolean;
   autoStopOnRoomClose?: boolean;
   log?: (message: string) => void;
@@ -98,6 +100,7 @@ export async function startTorServer(options: StartTorServerOptions = {}): Promi
       clock: options.clock,
       staticDir: resolvedStaticDir,
       getRuntimeInfo,
+      iceServersProvider: () => [],
       onAllRoomsClosed:
         options.autoStopOnRoomClose === false
           ? undefined
@@ -116,8 +119,11 @@ export async function startTorServer(options: StartTorServerOptions = {}): Promi
   const boundPort = typeof address === 'object' && address !== null ? address.port : requestedPort;
   const localUrl = `http://${LOOPBACK_HOST}:${boundPort}`;
 
+  const interactive = options.interactive === true;
   options.onListening?.({ port: boundPort, localUrl, dataDir });
-  log(`PULSO Modo Tor host UI available at ${localUrl}`);
+  if (interactive) {
+    log(`PULSO Modo Tor host UI available at ${localUrl}`);
+  }
   log('Tor status: bootstrapping...');
 
   const controllerFactory =
@@ -142,7 +148,7 @@ export async function startTorServer(options: StartTorServerOptions = {}): Promi
     };
     if (!readyLogged) {
       readyLogged = true;
-      log(`Tor status: ready (${onionAddress})`);
+      log(interactive ? `Tor status: ready (${onionAddress})` : 'Tor status: ready');
     }
   };
 
@@ -228,7 +234,7 @@ export async function startTorServer(options: StartTorServerOptions = {}): Promi
         runtimeMode: 'tor',
         torStatus: 'error',
       };
-      errorLog(`Failed to start PULSO Modo Tor: ${error.message}`);
+      errorLog(`Failed to start PULSO Modo Tor: ${redactSensitiveNetworkInfo(error.message)}`);
       await stop();
       throw error;
     });
@@ -263,7 +269,10 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
-  startTorServer({ registerSignals: true }).catch(() => {
+  startTorServer({
+    registerSignals: true,
+    interactive: Boolean(process.stdout.isTTY),
+  }).catch(() => {
     process.exit(1);
   });
 }

@@ -1,15 +1,17 @@
-import { render, waitFor, within } from '@testing-library/react';
+import { act, render, waitFor, within } from './test/render';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { TransportEvent } from './domain/types';
 import { FakeMediaPort } from './media/FakeMediaPort';
+import { confirmMutualSas, copyHostInviteUrl } from './test/roomTestHelpers';
 import { InMemoryTransportHub } from './transport/InMemoryTransport';
 import type { RoomTransport } from './transport/RoomTransport';
 
 async function setupConnectedPair(options?: {
   hostMedia?: FakeMediaPort;
   guestMedia?: FakeMediaPort;
+  confirmSas?: boolean;
 }) {
   const user = userEvent.setup();
   const hub = new InMemoryTransportHub();
@@ -41,9 +43,10 @@ async function setupConnectedPair(options?: {
     expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
   });
 
-  const codeMatch = host.getAllByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/)[0].textContent!.trim();
+  const inviteUrl = await copyHostInviteUrl(user, host);
 
-  await user.type(guest.getByLabelText(/código da sala/i), codeMatch);
+  await user.click(guest.getByLabelText(/link ou convite da sala/i));
+  await user.paste(inviteUrl);
   await user.type(guest.getByLabelText(/seu nome/i), 'João Silva');
   await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
 
@@ -51,6 +54,10 @@ async function setupConnectedPair(options?: {
     expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
     expect(guest.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
   });
+
+  if (options?.confirmSas !== false) {
+    await confirmMutualSas(user, host, guest);
+  }
 
   return { user, host, guest, hostMedia, guestMedia, hostView, guestView };
 }
@@ -297,12 +304,27 @@ describe('Video Call flow (Normal Mode)', () => {
         initialLocale="en"
       />,
     );
+    const guestView = render(
+      <App
+        transport={hub.createTransport()}
+        mediaPort={new FakeMediaPort()}
+        initialLocale="en"
+      />,
+    );
     const host = within(hostView.container);
+    const guest = within(guestView.container);
 
     await user.click(host.getByRole('button', { name: /create new room/i }));
     await waitFor(() => {
       expect(host.getByText(/your room has been created!/i)).toBeInTheDocument();
     });
+
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/invite link or code/i));
+    await user.paste(inviteUrl);
+    await user.click(guest.getByRole('button', { name: /join room/i }));
+
+    await confirmMutualSas(user, host, guest);
 
     await user.click(host.getByRole('button', { name: /start video call/i }));
     const dialog = await host.findByRole('dialog', { name: /camera & mic preview/i });
@@ -344,6 +366,10 @@ describe('Video Call flow (Normal Mode)', () => {
       leaveRoom: () => baseTransport.leaveRoom(),
       sendEncryptedMessage: (e) => baseTransport.sendEncryptedMessage(e),
       sendKeyExchange: (k, o) => baseTransport.sendKeyExchange(k, o),
+      sendKeyConfirm: (p) => baseTransport.sendKeyConfirm!(p),
+      sendSasConfirm: (p) => baseTransport.sendSasConfirm!(p),
+      sendSasReject: (p) => baseTransport.sendSasReject!(p),
+      sendRekeyExchange: (p) => baseTransport.sendRekeyExchange!(p),
       setTyping: (t) => baseTransport.setTyping(t),
       sendCallSignal: (s) => baseTransport.sendCallSignal(s),
       notifyActivity: () => baseTransport.notifyActivity(),
@@ -394,5 +420,86 @@ describe('Video Call flow (Normal Mode)', () => {
     });
     expect(torIceSpy).not.toHaveBeenCalled();
     expect(torMedia.getIceServers()).toEqual([]);
+  });
+
+  it('displays distinct honest badges for Ephemeral Messages vs Video Call E2EE + DTLS and blocks fail-closed when media E2EE is unsupported', async () => {
+    const hostMedia = new FakeMediaPort();
+    const { user, host, guest, hostView } = await setupConnectedPair({ hostMedia });
+
+    const header = host.getByRole('banner');
+    // Messages E2EE badge is scoped to Ephemeral Messages PQ/T + SAS; no media E2EE badge yet
+    expect(header.querySelector('[data-e2ee-state="verified"]')).toHaveTextContent(
+      /mensagens efêmeras e2ee \(pq\/t\)/i,
+    );
+    expect(header.querySelector('[data-media-e2ee-state]')).not.toBeInTheDocument();
+
+    // Open preview -> shows honest media E2EE ready notice
+    await user.click(host.getByRole('button', { name: /iniciar chamada de vídeo/i }));
+    const previewDialog = await host.findByRole('dialog', {
+      name: /pré-visualização antes da chamada/i,
+    });
+    expect(previewDialog.querySelector('[data-media-e2ee-preview="ready"]')).toBeInTheDocument();
+    await user.click(within(previewDialog).getByRole('button', { name: /entrar com vídeo/i }));
+
+    const stage = await host.findByRole('region', { name: /iniciar chamada de vídeo/i });
+    // Before DTLS verification completes, Video Call badge honestly shows verifying (never premature green)
+    expect(header.querySelector('[data-media-e2ee-state="verifying"]')).toBeInTheDocument();
+    expect(stage.querySelector('[data-media-e2ee-state="verifying"]')).toBeInTheDocument();
+    expect(host.queryByText(/vídeo e2ee ativa \+ dtls-srtp/i)).not.toBeInTheDocument();
+
+    // Once DTLS verifies alongside active Worker E2EE -> green Video E2EE + DTLS-SRTP badge appears
+    act(() => {
+      hostMedia.simulateDtlsVerified(true);
+    });
+    await waitFor(() => {
+      expect(header.querySelector('[data-media-e2ee-state="verified"]')).toHaveTextContent(
+        /vídeo e2ee ativa \+ dtls-srtp/i,
+      );
+      expect(stage.querySelector('[data-media-e2ee-state="verified"]')).toHaveTextContent(
+        /vídeo e2ee ativa \+ dtls-srtp/i,
+      );
+    });
+
+    // If media E2EE worker becomes inactive, badge immediately degrades to blocked (never stays green)
+    act(() => {
+      hostMedia.simulateMediaE2eeActive(false);
+    });
+    await waitFor(() => {
+      expect(header.querySelector('[data-media-e2ee-state="blocked"]')).toBeInTheDocument();
+      expect(stage.querySelector('[data-media-e2ee-state="blocked"]')).toBeInTheDocument();
+    });
+
+    await user.click(host.getByRole('button', { name: /encerrar chamada/i }));
+    hostView.unmount();
+
+    // Unsupported browser / missing RTCRtpScriptTransform -> fail-closed alert + blocked badge, Ephemeral Messages intact
+    const unsupportedHostMedia = new FakeMediaPort({ mediaE2eeUnsupported: true });
+    const unsupportedPair = await setupConnectedPair({ hostMedia: unsupportedHostMedia });
+    const uHeader = unsupportedPair.host.getByRole('banner');
+    expect(uHeader.querySelector('[data-media-e2ee-state="blocked"]')).toBeInTheDocument();
+
+    await unsupportedPair.user.click(
+      unsupportedPair.host.getByRole('button', { name: /iniciar chamada de vídeo/i }),
+    );
+    await waitFor(() => {
+      const alert = unsupportedPair.host.getByRole('alert');
+      expect(alert).toHaveAttribute('data-media-error', 'media_e2ee_unsupported');
+      expect(alert).toHaveTextContent(/rtcrtpscripttransform/i);
+    });
+    expect(
+      unsupportedPair.host.queryByRole('region', { name: /iniciar chamada de vídeo/i }),
+    ).not.toBeInTheDocument();
+
+    // Ephemeral messages continue working normally despite Video Call fail-closed block
+    await unsupportedPair.user.type(
+      unsupportedPair.host.getByLabelText(/^mensagem efêmera$/i),
+      'Texto protegido continua ativo!{enter}',
+    );
+    await waitFor(() => {
+      expect(
+        unsupportedPair.guest.getByText('Texto protegido continua ativo!'),
+      ).toBeInTheDocument();
+    });
+    void guest;
   });
 });

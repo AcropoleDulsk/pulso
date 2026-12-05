@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { EntryScreen } from './components/EntryScreen';
 import { ExpiredRoomScreen } from './components/modals/ExpiredRoomScreen';
+import { MitmBlockedScreen } from './components/modals/MitmBlockedScreen';
 import { RoomScreen } from './components/RoomScreen';
 import type { Locale, RuntimeInfo, Theme } from './domain/types';
 import { I18nProvider, useI18n } from './i18n';
@@ -56,10 +57,16 @@ function AppContent({
 
   const videoCall = useVideoCall({
     transport: session.transport,
+    sendCallSignal: session.sendCallSignal,
+    subscribeCallSignals: session.subscribeCallSignals,
     mediaPort,
     localParticipant: session.localParticipant,
     remoteParticipant,
     isInRoom,
+    e2eeVerified: session.e2eeState === 'verified',
+    roomCode: session.roomCode,
+    e2eeEpoch: session.e2eeEpoch,
+    mediaRootKey: session.mediaRootKey,
     roomMode: session.roomMode,
     iceServers: session.roomMode === 'tor' ? undefined : session.iceServers,
   });
@@ -114,13 +121,15 @@ function AppContent({
       data-locale={locale}
       data-theme={theme}
     >
-      {isInRoom && session.roomCode && session.localParticipant ? (
+      {session.e2eeState === 'mitm_blocked' ? (
+        <MitmBlockedScreen onReturnToEntry={session.returnToEntry} />
+      ) : isInRoom && session.roomCode && session.localParticipant ? (
         <RoomScreen
           roomCode={session.roomCode}
           roomMode={session.roomMode}
           onionAddress={session.onionAddress}
           runtimeInfo={runtimeInfo}
-          inviteUrl={session.inviteUrl ?? session.roomCode}
+          inviteUrl={session.inviteUrl}
           connectionStatus={session.status}
           roomErrorCode={session.errorCode}
           onDismissRoomError={session.clearError}
@@ -132,11 +141,16 @@ function AppContent({
           typingParticipantName={session.typingParticipantName}
           sasCode={session.sasCode}
           e2eeReady={session.e2eeReady}
+          e2eeState={session.e2eeState}
+          localSasConfirmed={session.localSasConfirmed}
+          peerSasConfirmed={session.peerSasConfirmed}
           hasLinkSecret={session.hasLinkSecret}
           inactivityRemainingMs={session.inactivityRemainingMs}
           inactivityAlertLevel={session.inactivityAlertLevel}
           onRenewActivity={session.renewActivity}
           onSendMessage={session.sendMessage}
+          onConfirmSas={session.confirmSas}
+          onRejectSas={session.rejectSas}
           onTypingChange={session.setTyping}
           onLeaveRoom={session.leaveRoom}
         />

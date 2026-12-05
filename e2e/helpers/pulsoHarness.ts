@@ -334,5 +334,33 @@ export async function joinRoomViaInviteUrl(
   const guestPage = await context.newPage();
   await guestPage.goto(inviteUrl);
   await expect(guestPage.locator('header').getByText('2 pessoas online')).toBeVisible();
+  const currentUrl = new URL(guestPage.url());
+  expect(currentUrl.searchParams.has('room')).toBe(false);
+  expect(currentUrl.hash).not.toContain('k=');
   return guestPage;
+}
+
+export async function confirmMutualSas(hostPage: Page, guestPage: Page): Promise<string> {
+  const hostDialog = hostPage.getByRole('dialog', { name: 'Verificação mútua (SAS)' });
+  const guestDialog = guestPage.getByRole('dialog', { name: 'Verificação mútua (SAS)' });
+
+  await expect(hostDialog).toBeVisible();
+  await expect(guestDialog).toBeVisible();
+
+  const hostSasText = (
+    await hostDialog.getByText(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/).textContent()
+  )?.trim();
+  const guestSasText = (
+    await guestDialog.getByText(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/).textContent()
+  )?.trim();
+
+  expect(hostSasText).toMatch(/^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  expect(hostSasText).toBe(guestSasText);
+
+  await hostDialog.getByRole('button', { name: 'Códigos são iguais' }).click();
+  await guestDialog.getByRole('button', { name: 'Códigos são iguais' }).click();
+
+  await expect(hostDialog).toHaveCount(0);
+  await expect(guestDialog).toHaveCount(0);
+  return hostSasText!;
 }

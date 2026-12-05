@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -15,20 +15,34 @@ import {
   Sun,
   X,
 } from 'lucide-react';
+import { validateCloudflareTurnInput } from '../../shared/cloudflareTurnValidation';
 import { PulsoLogo } from '../components/PulsoLogo';
 import type { Locale, Theme } from '../domain/types';
 import { I18nProvider, LOCALE_OPTIONS, useI18n } from '../i18n';
 import { ThemeProvider, useTheme } from '../theme/ThemeContext';
 import { getDesktopDictionary } from './i18n';
 import { createTauriDesktopBridge } from './tauriBridge';
+import { hasTurnUrlScheme, hasValidTurnUrl } from './turnProbe';
 import type {
   DesktopBridge,
   DesktopFlavorInfo,
-  DesktopTurnConfig,
   SidecarEvent,
   TorBootstrapPhase,
   TorBridgeMode,
+  TurnProbeResult,
 } from './types';
+import {
+  DEFAULT_TURN_PRESET_ID,
+  TURN_PRESETS,
+  buildTurnConfigFromPreset,
+  createInitialTurnPresetDrafts,
+  getTurnPresetDefinition,
+  parseTurnUrls,
+  type CloudflareTurnAuthMode,
+  type TurnPresetDraft,
+  type TurnPresetDraftMap,
+  type TurnPresetId,
+} from './turnPresets';
 
 export interface DesktopPanelProps {
   bridge?: DesktopBridge;
@@ -57,6 +71,7 @@ interface PanelState {
   torPhase: TorBootstrapPhase;
   torProgress: number;
   errorMessage?: string;
+  errorCode?: string;
   stoppedFeedback?: 'purged' | 'stopped';
 }
 
@@ -67,37 +82,6 @@ const INITIAL_STATE: PanelState = {
   torPhase: 'starting',
   torProgress: 0,
 };
-
-function parseTurnInput(input: {
-  turnUrlsText: string;
-  turnUsername: string;
-  turnCredential: string;
-  turnSecret: string;
-}): DesktopTurnConfig | undefined {
-  const turnUrls = input.turnUrlsText
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean);
-  const turnUsername = input.turnUsername.trim();
-  const turnCredential = input.turnCredential.trim();
-  const turnSecret = input.turnSecret.trim();
-
-  if (
-    turnUrls.length === 0 &&
-    !turnUsername &&
-    !turnCredential &&
-    !turnSecret
-  ) {
-    return undefined;
-  }
-
-  return {
-    ...(turnUrls.length > 0 ? { turnUrls } : {}),
-    ...(turnUsername ? { turnUsername } : {}),
-    ...(turnCredential ? { turnCredential } : {}),
-    ...(turnSecret ? { turnSecret } : {}),
-  };
-}
 
 function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   const { locale, setLocale, t } = useI18n();
@@ -116,12 +100,57 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
 
   // Local flavor RAM-only TURN options + manual update check state
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [turnUrlsText, setTurnUrlsText] = useState('');
-  const [turnUsername, setTurnUsername] = useState('');
-  const [turnCredential, setTurnCredential] = useState('');
-  const [turnSecret, setTurnSecret] = useState('');
+  const [turnPreset, setTurnPreset] = useState<TurnPresetId>(DEFAULT_TURN_PRESET_ID);
+  const [turnDrafts, setTurnDrafts] = useState<TurnPresetDraftMap>(() =>
+    createInitialTurnPresetDrafts(),
+  );
+  const [testingTurn, setTestingTurn] = useState(false);
+  const [turnProbeResult, setTurnProbeResult] = useState<TurnProbeResult | null>(null);
+  const turnProbeAbortRef = useRef<AbortController | null>(null);
+  const turnProbeEpochRef = useRef(0);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+
+  const abortActiveTurnProbe = () => {
+    turnProbeEpochRef.current += 1;
+    turnProbeAbortRef.current?.abort();
+    turnProbeAbortRef.current = null;
+  };
+
+  const cancelTurnProbe = (clearResult = true) => {
+    abortActiveTurnProbe();
+    setTestingTurn(false);
+    if (clearResult) {
+      setTurnProbeResult(null);
+    }
+  };
+
+  const handleSelectTurnPreset = (presetId: TurnPresetId) => {
+    cancelTurnProbe(true);
+    setTurnPreset(presetId);
+  };
+
+  const updateActiveTurnDraft = (patch: Partial<TurnPresetDraft>) => {
+    cancelTurnProbe(true);
+    setTurnDrafts((prev) => ({
+      ...prev,
+      [turnPreset]: {
+        ...prev[turnPreset],
+        ...patch,
+      },
+    }));
+  };
+
+  const activeTurnPreset = getTurnPresetDefinition(turnPreset);
+  const activeTurnDraft = turnDrafts[turnPreset];
+
+  useEffect(() => {
+    window.addEventListener('beforeunload', abortActiveTurnProbe);
+    return () => {
+      window.removeEventListener('beforeunload', abortActiveTurnProbe);
+      abortActiveTurnProbe();
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -143,6 +172,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               tunnelEnabled: Boolean(event.tunnelEnabled),
               stoppedFeedback: undefined,
               errorMessage: undefined,
+              errorCode: undefined,
             };
           case 'tor_progress':
             return {
@@ -203,6 +233,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               ...prev,
               phase: 'error',
               errorMessage: event.message,
+              errorCode: event.code,
             };
           default:
             return prev;
@@ -214,6 +245,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
       if (event.event === 'window_minimized_to_tray') {
         setTrayNoticeVisible(true);
       } else if (event.event === 'instance_reset') {
+        cancelTurnProbe(true);
         setState(INITIAL_STATE);
       }
     });
@@ -294,14 +326,25 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
     }
   };
 
+  const isCloudflareApiMode =
+    !isTorFlavor &&
+    turnPreset === 'cloudflare' &&
+    activeTurnDraft.cloudflareAuthMode === 'api';
+
   const handleStartLocal = async (enableTunnel: boolean) => {
+    cancelTurnProbe(true);
     setValidationError(null);
-    const turnConfig = parseTurnInput({
-      turnUrlsText,
-      turnUsername,
-      turnCredential,
-      turnSecret,
-    });
+    if (isCloudflareApiMode) {
+      const cfValidation = validateCloudflareTurnInput(
+        activeTurnDraft.cloudflareTurnKeyId,
+        activeTurnDraft.cloudflareApiToken,
+      );
+      if (!cfValidation.valid) {
+        setValidationError(dt.local.cloudflareCredentialsRequiredError);
+        return;
+      }
+    }
+    const turnConfig = buildTurnConfigFromPreset(turnPreset, activeTurnDraft);
 
     setState({
       ...INITIAL_STATE,
@@ -321,6 +364,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   };
 
   const handleStopAndPurge = async () => {
+    cancelTurnProbe(true);
     setState((prev) => ({ ...prev, phase: 'stopping' }));
     try {
       const result = await bridge.stopAndPurge();
@@ -337,6 +381,92 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
       }));
     }
   };
+
+  const handleTestTurnConnectivity = async () => {
+    if (isTorFlavor || !bridge.probeTurnConnectivity || testingTurn || !canStart) {
+      return;
+    }
+    const config = buildTurnConfigFromPreset(turnPreset, activeTurnDraft);
+    if (!config || (!config.turnUrls?.length && !isCloudflareApiMode)) {
+      return;
+    }
+
+    cancelTurnProbe(true);
+    const epoch = turnProbeEpochRef.current;
+    const controller = new AbortController();
+    turnProbeAbortRef.current = controller;
+    setTestingTurn(true);
+
+    try {
+      const result = await bridge.probeTurnConnectivity(config, controller.signal);
+      if (turnProbeEpochRef.current !== epoch || controller.signal.aborted) {
+        return;
+      }
+      if (!result.ok && result.code === 'cancelled') {
+        return;
+      }
+      setTurnProbeResult(result);
+    } catch {
+      if (turnProbeEpochRef.current === epoch && !controller.signal.aborted) {
+        setTurnProbeResult({ ok: false, code: 'timeout_or_blocked' });
+      }
+    } finally {
+      if (turnProbeEpochRef.current === epoch) {
+        turnProbeAbortRef.current = null;
+        setTestingTurn(false);
+      }
+    }
+  };
+
+  const activeTurnUrls = parseTurnUrls(activeTurnDraft.urlsText);
+  const hasCloudflareApiDraft =
+    isCloudflareApiMode &&
+    (Boolean(activeTurnDraft.cloudflareTurnKeyId?.trim()) ||
+      Boolean(activeTurnDraft.cloudflareApiToken?.trim()));
+  const showTurnTestButton =
+    !isTorFlavor &&
+    activeTurnPreset.credentialMode !== 'none' &&
+    (hasTurnUrlScheme(activeTurnUrls) || hasCloudflareApiDraft);
+  const canTestTurn =
+    canStart &&
+    !testingTurn &&
+    Boolean(bridge.probeTurnConnectivity) &&
+    (activeTurnUrls.length > 0 ? hasValidTurnUrl(activeTurnUrls) : isCloudflareApiMode);
+
+  const mapCloudflareErrorCode = (code: string | undefined): string | null => {
+    switch (code) {
+      case 'cloudflare_invalid_credentials':
+        return dt.local.turnProbeCloudflareInvalidCredentials;
+      case 'cloudflare_network_error':
+        return dt.local.turnProbeCloudflareNetworkError;
+      default:
+        return null;
+    }
+  };
+
+  const turnProbeErrorText =
+    turnProbeResult && !turnProbeResult.ok
+      ? (mapCloudflareErrorCode(turnProbeResult.code) ??
+        (() => {
+          switch (turnProbeResult.code) {
+            case 'invalid_url':
+              return dt.local.turnProbeInvalidUrl;
+            case 'auth_failed':
+              return dt.local.turnProbeAuthFailed;
+            case 'unavailable':
+              return dt.local.turnProbeUnavailable;
+            case 'timeout_or_blocked':
+              return dt.local.turnProbeTimeoutOrBlocked;
+            case 'cancelled':
+            case 'cloudflare_invalid_credentials':
+            case 'cloudflare_network_error':
+              return null;
+          }
+        })())
+      : null;
+
+  const resolvedErrorMessage =
+    mapCloudflareErrorCode(state.errorCode) ?? state.errorMessage;
 
   const handleCheckUpdates = async () => {
     if (isTorFlavor || !bridge.checkUpdatesManual || checkingUpdates) return;
@@ -476,12 +606,12 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
           )}
 
           {/* Error alert */}
-          {(validationError || state.errorMessage) && (
+          {(validationError || resolvedErrorMessage) && (
             <div
               role="alert"
               className="mt-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
             >
-              {validationError ?? state.errorMessage}
+              {validationError ?? resolvedErrorMessage}
             </div>
           )}
 
@@ -518,11 +648,10 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                   ).map((option) => (
                     <label
                       key={option.id}
-                      className={`flex items-start gap-2.5 rounded-2xl border p-3 text-left transition-colors ${
-                        bridgeMode === option.id
+                      className={`flex items-start gap-2.5 rounded-2xl border p-3 text-left transition-colors ${bridgeMode === option.id
                           ? 'border-accent bg-accent-soft'
                           : 'border-line bg-surface-2/40 hover:border-line-strong'
-                      } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                        } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
                       <input
                         type="radio"
@@ -573,21 +702,21 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 state.phase === 'starting' ||
                 state.phase === 'stalled' ||
                 state.phase === 'ready') && (
-                <div className="rounded-2xl border border-line bg-surface-2/60 p-3">
-                  <div className="flex items-center justify-between text-xs font-medium text-ink">
-                    <span>{dt.tor.phases[state.torPhase]}</span>
-                    <span className="font-mono-tabular text-ink-2">
-                      {dt.tor.progressPercent(state.torProgress)}
-                    </span>
+                  <div className="rounded-2xl border border-line bg-surface-2/60 p-3">
+                    <div className="flex items-center justify-between text-xs font-medium text-ink">
+                      <span>{dt.tor.phases[state.torPhase]}</span>
+                      <span className="font-mono-tabular text-ink-2">
+                        {dt.tor.progressPercent(state.torProgress)}
+                      </span>
+                    </div>
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-line">
+                      <div
+                        className="h-full rounded-full bg-accent transition-[width] duration-200"
+                        style={{ width: `${Math.max(4, Math.min(100, state.torProgress))}%` }}
+                      />
+                    </div>
                   </div>
-                  <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-line">
-                    <div
-                      className="h-full rounded-full bg-accent transition-[width] duration-200"
-                      style={{ width: `${Math.max(4, Math.min(100, state.torProgress))}%` }}
-                    />
-                  </div>
-                </div>
-              )}
+                )}
 
               {/* Tor Stall Alert */}
               {state.phase === 'stalled' && (
@@ -665,7 +794,12 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 <button
                   type="button"
                   aria-expanded={advancedOpen}
-                  onClick={() => setAdvancedOpen((open) => !open)}
+                  onClick={() => {
+                    if (advancedOpen && testingTurn) {
+                      cancelTurnProbe(false);
+                    }
+                    setAdvancedOpen((open) => !open);
+                  }}
                   className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-semibold text-ink cursor-pointer"
                 >
                   <span>{dt.local.advancedOptionsToggle}</span>
@@ -677,63 +811,282 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 </button>
 
                 {advancedOpen && (
-                  <div className="border-t border-line px-3.5 py-3 flex flex-col gap-2.5 text-xs">
-                    <p className="text-ink-2">{dt.local.turnRamNotice}</p>
-                    <div>
-                      <label htmlFor="turn-urls-input" className="block font-medium text-ink">
-                        {dt.local.turnUrlsLabel}
-                      </label>
-                      <input
-                        id="turn-urls-input"
-                        type="text"
-                        value={turnUrlsText}
-                        onChange={(e) => setTurnUrlsText(e.target.value)}
-                        disabled={!canStart}
-                        placeholder={dt.local.turnUrlsPlaceholder}
-                        className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                      />
+                  <div className="border-t border-line px-3.5 py-3 flex flex-col gap-3 text-xs">
+                    <div className="rounded-xl border border-line bg-surface/80 px-3 py-2 text-ink-2 leading-relaxed flex flex-col gap-1">
+                      <p>{dt.local.turnRamNotice}</p>
+                      <p>{dt.local.turnMetadataNotice}</p>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                      <div>
-                        <label htmlFor="turn-username-input" className="block font-medium text-ink">
-                          {dt.local.turnUsernameLabel}
-                        </label>
-                        <input
-                          id="turn-username-input"
-                          type="text"
-                          value={turnUsername}
-                          onChange={(e) => setTurnUsername(e.target.value)}
-                          disabled={!canStart}
-                          className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                        />
+
+                    <fieldset disabled={!canStart}>
+                      <legend className="text-xs font-semibold text-ink mb-2">
+                        {dt.local.turnPresetGroupLabel}
+                      </legend>
+                      <div
+                        role="radiogroup"
+                        aria-label={dt.local.turnPresetGroupLabel}
+                        className="flex flex-col gap-1.5"
+                      >
+                        {TURN_PRESETS.map((preset) => {
+                          const copy = dt.local.turnPresets[preset.id];
+                          const isSelected = turnPreset === preset.id;
+                          return (
+                            <label
+                              key={preset.id}
+                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${isSelected
+                                  ? 'border-accent bg-accent-soft'
+                                  : 'border-line bg-surface/60 hover:border-line-strong'
+                                } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                            >
+                              <input
+                                type="radio"
+                                name="turn-preset"
+                                value={preset.id}
+                                checked={isSelected}
+                                onChange={() => handleSelectTurnPreset(preset.id)}
+                                disabled={!canStart}
+                                className="mt-0.5 accent-accent"
+                              />
+                              <span className="flex flex-col">
+                                <span className="text-xs font-semibold text-ink">{copy.label}</span>
+                                <span className="text-[11px] text-ink-2 leading-snug">{copy.hint}</span>
+                              </span>
+                            </label>
+                          );
+                        })}
                       </div>
-                      <div>
-                        <label htmlFor="turn-credential-input" className="block font-medium text-ink">
-                          {dt.local.turnCredentialLabel}
-                        </label>
-                        <input
-                          id="turn-credential-input"
-                          type="password"
-                          value={turnCredential}
-                          onChange={(e) => setTurnCredential(e.target.value)}
-                          disabled={!canStart}
-                          className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                        />
+                    </fieldset>
+
+                    {activeTurnPreset.credentialMode !== 'none' && (
+                      <div className="flex flex-col gap-2.5">
+                        <div>
+                          <label htmlFor="turn-urls-input" className="block font-medium text-ink">
+                            {dt.local.turnUrlsLabel}
+                          </label>
+                          <textarea
+                            id="turn-urls-input"
+                            rows={2}
+                            value={activeTurnDraft.urlsText}
+                            onChange={(e) => updateActiveTurnDraft({ urlsText: e.target.value })}
+                            disabled={!canStart}
+                            placeholder={
+                              dt.local.turnPresets[turnPreset].urlsPlaceholder ??
+                              dt.local.turnUrlsPlaceholder
+                            }
+                            className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                          />
+                        </div>
+
+                        {activeTurnPreset.credentialMode === 'static' && (
+                          <div className="flex flex-col gap-2.5">
+                            {!isTorFlavor && turnPreset === 'cloudflare' && (
+                              <fieldset disabled={!canStart}>
+                                <legend className="text-xs font-medium text-ink mb-1.5">
+                                  {dt.local.cloudflareAuthModeLabel}
+                                </legend>
+                                <div
+                                  role="radiogroup"
+                                  aria-label={dt.local.cloudflareAuthModeLabel}
+                                  className="grid grid-cols-1 sm:grid-cols-2 gap-1.5"
+                                >
+                                  {(
+                                    [
+                                      {
+                                        id: 'manual' as CloudflareTurnAuthMode,
+                                        label: dt.local.cloudflareAuthManualLabel,
+                                      },
+                                      {
+                                        id: 'api' as CloudflareTurnAuthMode,
+                                        label: dt.local.cloudflareAuthApiLabel,
+                                      },
+                                    ] as const
+                                  ).map((modeOption) => {
+                                    const activeMode =
+                                      (activeTurnDraft.cloudflareAuthMode ?? 'manual') ===
+                                      modeOption.id;
+                                    return (
+                                      <label
+                                        key={modeOption.id}
+                                        className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-xs transition-colors ${
+                                          activeMode
+                                            ? 'border-accent bg-accent-soft font-semibold text-ink'
+                                            : 'border-line bg-surface/60 text-ink-2 hover:border-line-strong'
+                                        } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                                      >
+                                        <input
+                                          type="radio"
+                                          name="cloudflare-auth-mode"
+                                          value={modeOption.id}
+                                          checked={activeMode}
+                                          onChange={() => {
+                                            setValidationError(null);
+                                            updateActiveTurnDraft({
+                                              cloudflareAuthMode: modeOption.id,
+                                            });
+                                          }}
+                                          disabled={!canStart}
+                                          className="accent-accent"
+                                        />
+                                        <span>{modeOption.label}</span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                              </fieldset>
+                            )}
+
+                            {isCloudflareApiMode ? (
+                              <div className="flex flex-col gap-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <div>
+                                    <label
+                                      htmlFor="cloudflare-turn-key-id-input"
+                                      className="block font-medium text-ink"
+                                    >
+                                      {dt.local.cloudflareTurnKeyIdLabel}
+                                    </label>
+                                    <input
+                                      id="cloudflare-turn-key-id-input"
+                                      type="text"
+                                      autoComplete="off"
+                                      spellCheck={false}
+                                      value={activeTurnDraft.cloudflareTurnKeyId ?? ''}
+                                      onChange={(e) => {
+                                        setValidationError(null);
+                                        updateActiveTurnDraft({
+                                          cloudflareTurnKeyId: e.target.value,
+                                        });
+                                      }}
+                                      placeholder={dt.local.cloudflareTurnKeyIdPlaceholder}
+                                      disabled={!canStart}
+                                      className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label
+                                      htmlFor="cloudflare-api-token-input"
+                                      className="block font-medium text-ink"
+                                    >
+                                      {dt.local.cloudflareApiTokenLabel}
+                                    </label>
+                                    <input
+                                      id="cloudflare-api-token-input"
+                                      type="password"
+                                      autoComplete="off"
+                                      spellCheck={false}
+                                      value={activeTurnDraft.cloudflareApiToken ?? ''}
+                                      onChange={(e) => {
+                                        setValidationError(null);
+                                        updateActiveTurnDraft({
+                                          cloudflareApiToken: e.target.value,
+                                        });
+                                      }}
+                                      placeholder={dt.local.cloudflareApiTokenPlaceholder}
+                                      disabled={!canStart}
+                                      className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                                    />
+                                  </div>
+                                </div>
+                                <p className="text-[11px] text-ink-2 leading-relaxed">
+                                  {dt.local.cloudflareApiHint}
+                                </p>
+                              </div>
+                            ) : (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label
+                                    htmlFor="turn-username-input"
+                                    className="block font-medium text-ink"
+                                  >
+                                    {dt.local.turnUsernameLabel}
+                                  </label>
+                                  <input
+                                    id="turn-username-input"
+                                    type="text"
+                                    value={activeTurnDraft.username}
+                                    onChange={(e) =>
+                                      updateActiveTurnDraft({ username: e.target.value })
+                                    }
+                                    disabled={!canStart}
+                                    className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                  />
+                                </div>
+                                <div>
+                                  <label
+                                    htmlFor="turn-credential-input"
+                                    className="block font-medium text-ink"
+                                  >
+                                    {dt.local.turnCredentialLabel}
+                                  </label>
+                                  <input
+                                    id="turn-credential-input"
+                                    type="password"
+                                    value={activeTurnDraft.credential}
+                                    onChange={(e) =>
+                                      updateActiveTurnDraft({ credential: e.target.value })
+                                    }
+                                    disabled={!canStart}
+                                    className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {activeTurnPreset.credentialMode === 'secret' && (
+                          <div>
+                            <label htmlFor="turn-secret-input" className="block font-medium text-ink">
+                              {dt.local.turnSecretLabel}
+                            </label>
+                            <input
+                              id="turn-secret-input"
+                              type="password"
+                              value={activeTurnDraft.secret}
+                              onChange={(e) => updateActiveTurnDraft({ secret: e.target.value })}
+                              disabled={!canStart}
+                              className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                            />
+                          </div>
+                        )}
+
+                        {showTurnTestButton && (
+                          <div className="flex flex-col gap-2 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleTestTurnConnectivity()}
+                              disabled={!canTestTurn}
+                              className="inline-flex min-h-[36px] items-center justify-center gap-2 self-start rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              {testingTurn && (
+                                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                              )}
+                              {testingTurn ? dt.local.testingTurnButton : dt.local.testTurnButton}
+                            </button>
+
+                            {turnProbeResult && turnProbeResult.ok && (
+                              <p
+                                role="status"
+                                className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                              >
+                                {dt.local.turnProbeSuccess(
+                                  turnProbeResult.protocol,
+                                  turnProbeResult.latencyMs,
+                                )}
+                              </p>
+                            )}
+
+                            {turnProbeErrorText && (
+                              <div
+                                role="alert"
+                                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+                              >
+                                {turnProbeErrorText}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
-                    </div>
-                    <div>
-                      <label htmlFor="turn-secret-input" className="block font-medium text-ink">
-                        {dt.local.turnSecretLabel}
-                      </label>
-                      <input
-                        id="turn-secret-input"
-                        type="password"
-                        value={turnSecret}
-                        onChange={(e) => setTurnSecret(e.target.value)}
-                        disabled={!canStart}
-                        className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
-                      />
-                    </div>
+                    )}
                   </div>
                 )}
               </div>

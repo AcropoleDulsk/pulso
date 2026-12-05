@@ -14,7 +14,7 @@
 
 ## Guías en este idioma
 
-1. **[Guía rápida del Anfitrión (`PULSO Tor` y `PULSO Local / Túnel`)](./host-quickstart.md)** — Descarga, apertura en 3 pasos en la v1 sin certificados de pago (macOS Sequoia, Windows SmartScreen y Linux sin terminal), bandeja del sistema, **"Cerrar y purgar rastro"** y política cero *phone-home*.
+1. **[Guía rápida del Anfitrión (`PULSO Tor` y `PULSO Local / Túnel`)](./host-quickstart.md)** — Descarga, apertura en 3 pasos en la v1 sin certificados de pago (macOS Sequoia, Windows SmartScreen y Linux sin terminal), configuración y prueba de TURN gratuito en RAM, bandeja del sistema, **"Cerrar y purgar rastro"** y política cero *phone-home*.
 2. **[Verificación criptográfica, uso offline en USB, bridges y espejos `.onion`](./verification-offline-bridges.md)** — Verificación de `SHA256SUMS` y `SHA256SUMS.asc` mediante PGP, ejecución 100% sin conexión desde USB/pendrive, obtención de bridges privadas y alojamiento comunitario de espejos `.onion`.
 3. **[Guía del Operador (`PULSO Servidor`)](./operator-server.md)** — Perfil mínimo frente a `--profile full` (Caddy + `coturn`), puertos de firewall, variables de entorno (`DETECT_EXTERNAL_IP`, `TRUST_PROXY`), plantillas en 1 clic (**Coolify**, **Portainer.io**, **Render**, **Fly.io**) y TURN externo.
 4. **[Arquitectura técnica del Modo Tor (`docs/tor-mode.md`)](../../tor-mode.md)** — Detalles internos de `TorController`, `os.tmpdir()` y `lyrebird`.

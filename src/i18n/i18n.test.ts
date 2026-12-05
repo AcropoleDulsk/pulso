@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   detectInitialLocale,
   formatRelativeTime,
+  formatTurnProviderLabel,
   getDictionary,
   SUPPORTED_LOCALES,
 } from './index';
@@ -52,9 +53,31 @@ describe('i18n core utilities', () => {
       expect(dict.errors.mediaConnectionFailedNoTurn.length).toBeGreaterThan(0);
       expect(dict.errors.mediaConnectionFailedNoTurn).toMatch(/NAT/i);
       expect(dict.errors.mediaConnectionFailedNoTurn).toMatch(/TURN/i);
+      expect(dict.errors.mediaDtlsFingerprintMismatch.length).toBeGreaterThan(0);
+      expect(dict.errors.mediaE2eeUnsupported.length).toBeGreaterThan(0);
+      expect(dict.videoCall.mediaE2eeVerifiedBadge.length).toBeGreaterThan(0);
+      expect(dict.videoCall.mediaE2eeVerifyingBadge.length).toBeGreaterThan(0);
+      expect(dict.videoCall.mediaE2eeBlockedBadge.length).toBeGreaterThan(0);
+      expect(dict.videoCall.previewMediaE2eeReady.length).toBeGreaterThan(0);
+      expect(dict.videoCall.previewMediaE2eeBlocked.length).toBeGreaterThan(0);
       expect(dict.tunnel.badge('Cloudflare')).toContain('Cloudflare');
       expect(dict.tunnel.transparencyNotice('Cloudflare')).toContain('Cloudflare');
+      expect(dict.turn.badge('Cloudflare')).toContain('Cloudflare');
+      expect(dict.turn.badge()).toMatch(/TURN/);
+      expect(dict.turn.transparencyNotice('Cloudflare')).toContain('Cloudflare');
+      expect(dict.turn.transparencyNotice()).toMatch(/TURN/);
       expect(dict.messages.typingIndicator('Ana').length).toBeGreaterThan(0);
+      expect(dict.room.copyCompactInvite.length).toBeGreaterThan(0);
+      expect(dict.room.compactInviteCopied.length).toBeGreaterThan(0);
+      expect(dict.e2ee.verifiedBadge.length).toBeGreaterThan(0);
+      expect(dict.e2ee.pendingBadge.length).toBeGreaterThan(0);
+      expect(dict.e2ee.waitingBadge.length).toBeGreaterThan(0);
+      expect(dict.e2ee.sasConfirmButton.length).toBeGreaterThan(0);
+      expect(dict.e2ee.sasRejectButton.length).toBeGreaterThan(0);
+      expect(dict.e2ee.pendingBanner.length).toBeGreaterThan(0);
+      expect(dict.e2ee.mitmBlockedTitle.length).toBeGreaterThan(0);
+      expect(dict.e2ee.mitmBlockedBody.length).toBeGreaterThan(0);
+      expect(dict.e2ee.mitmBlockedAction.length).toBeGreaterThan(0);
     }
 
     expect(getDictionary('pt-br').tunnel.transparencyNotice('Cloudflare')).toMatch(
@@ -81,6 +104,24 @@ describe('i18n core utilities', () => {
     );
     expect(getDictionary('zh-CN').errors.mediaConnectionFailedNoTurn).toMatch(
       /视频通话.*阅后即焚消息/,
+    );
+
+    expect(formatTurnProviderLabel('cloudflare')).toBe('Cloudflare');
+    expect(formatTurnProviderLabel('metered')).toBe('Metered');
+    expect(formatTurnProviderLabel('expressturn')).toBe('ExpressTURN');
+    expect(formatTurnProviderLabel(undefined)).toBeUndefined();
+
+    expect(getDictionary('pt-br').turn.transparencyNotice('Cloudflare')).toMatch(
+      /Sala.*Modo Normal.*Chamada de Vídeo.*Anfitrião.*Convidado.*IP/i,
+    );
+    expect(getDictionary('en').turn.transparencyNotice('Cloudflare')).toMatch(
+      /Normal Mode Room.*Video Call.*Host.*Guest.*IP/i,
+    );
+    expect(getDictionary('es').turn.transparencyNotice('Cloudflare')).toMatch(
+      /Sala en Modo Normal.*Videollamada.*Anfitrión.*Invitado.*IP/i,
+    );
+    expect(getDictionary('zh-CN').turn.transparencyNotice('Cloudflare')).toMatch(
+      /标准模式房间.*房主.*访客.*视频通话.*IP/,
     );
   });
 

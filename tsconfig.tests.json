@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.server.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "server/**/*.test.ts",
+    "shared/**/*.test.ts",
+    "docs/**/*.test.ts",
+    "e2e/**/*.ts"
+  ],
+  "exclude": []
+}

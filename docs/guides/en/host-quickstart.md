@@ -71,7 +71,49 @@ You can run the `.exe` installer or unzip the portable `.zip` into any folder or
    - To keep the **Room** strictly on your local Wi-Fi/LAN, click **Start local only**.
 2. When you start the Cloudflare tunnel, the **Instance** creates an `https://...trycloudflare.com` origin without registration or router port forwarding, and opens the **Room** in your default browser.
 3. **Participant transparency:** both **Host** and **Guest** see a clear badge inside the **Room** noting that Cloudflare observes network metadata and IP addresses while **Ephemeral Messages** stay end-to-end encrypted in the browser (the key lives in the `#` URL fragment and is never sent to the server).
-4. **Best-effort Video Call:** works automatically via STUN when the network allows P2P media. If a strict NAT or corporate firewall blocks direct video, **Ephemeral Messages** continue uninterrupted; optionally, you can enter external TURN details under **Advanced options (RAM-only external TURN)** before starting (kept strictly in RAM).
+4. **Best-effort Video Call:** works automatically via STUN P2P when the network allows direct media. If a symmetric CGNAT or corporate firewall blocks direct video, text **Ephemeral Messages** continue uninterrupted; when needed, you can configure your own free RAM-only TURN server before starting the **Instance**, as described below.
+
+### Why does PULSO Local / Tunnel not bundle a default public TURN server?
+
+- **Bandwidth and relay cost:** unlike STUN (which only assists address discovery), a TURN relay forwards all real-time audio and video media packets whenever direct P2P fails, making an unauthenticated public relay unsustainable.
+- **Preventing open-relay abuse:** any static TURN credentials embedded inside a public binary can be extracted and abused as an `open-relay` for unrelated traffic.
+- **Zero phone-home policy:** the desktop app never contacts a central project server to fetch credentials or send telemetry. Any external TURN server is explicitly chosen by the **Host** and kept strictly in RAM for the active session.
+
+### Recommended free TURN options (quotas and credential models)
+
+| Service / option | Typical free quota | Supported credential model | Practical notes |
+| :--- | :--- | :--- | :--- |
+| **Cloudflare Realtime TURN** | **1,000 GB/month** free | Manual (`TURN username` + `TURN credential`) **or** on-demand ephemeral generation in RAM (`TURN Key ID` + `API Token`) | Pre-fills Cloudflare Anycast endpoints (`turn:turn.cloudflare.com:3478?transport=udp`, `turn:turn.cloudflare.com:3478?transport=tcp`, `turns:turn.cloudflare.com:5349?transport=tcp`). |
+| **Metered / ExpressTURN** | Free monthly tier (e.g. ~50 GB/month depending on plan) | Static credentials (`TURN URLs`, `TURN username`, `TURN credential`) in RAM | Use the **Generic TURN (Metered / ExpressTURN)** preset with the `turn:` / `turns:` addresses from your dashboard. |
+| **Self-hosted `coturn` (VPS / Always Free)** | Limited only by your VPS bandwidth (e.g. Oracle Cloud Always Free) | Shared secret (`TURN_SECRET`) generating HMAC-SHA1 ephemeral credentials | Full control over your relay; see setup details in the [Operator Guide](./operator-server.md). |
+
+### Step-by-step: configuring a RAM-only free TURN preset in the desktop panel
+
+1. Before starting the **Instance**, expand **Advanced options (RAM-only external TURN)** in **PULSO Local / Tunnel**.
+2. Pick one of the options under **RAM-only TURN preset**:
+   - **Cloudflare Realtime TURN (1,000 GB/month):** Cloudflare Anycast endpoints are pre-filled automatically. Choose a **Cloudflare credential mode**:
+     - `Manual username & credential`: paste the `TURN username` and `TURN credential` generated in your Cloudflare dashboard.
+     - `Generate on demand (TURN Key ID + API Token)`: enter your Realtime TURN `TURN Key ID` and `API Token`. In this mode, the app queries `rtc.live.cloudflare.com` strictly on demand when you click **Test TURN connectivity** or start the **Instance**—never in the background.
+   - **Self-hosted coturn (TURN_SECRET):** enter your `TURN URLs` (e.g. `turn:turn.yourdomain.com:3478?transport=udp,turns:turn.yourdomain.com:5349?transport=tcp`) and your shared `TURN_SECRET`.
+   - **Generic TURN (Metered / ExpressTURN):** enter the `TURN URLs`, `TURN username`, and `TURN credential` provided by your free TURN service.
+3. **Strictly RAM-only:** all URLs, credentials, `TURN_SECRET`, `TURN Key ID`, and `API Token` remain strictly in RAM (never written to disk), pass via `stdin` to the local **Instance**, are torn down with the **Instance** when you click **Stop and purge trace**, and vanish completely when you close the desktop app.
+
+### Testing TURN connectivity before opening the Room
+
+Before clicking **Start Instance with Tunnel** (or **Start local only**), click **Test TURN connectivity** inside the advanced options section. The panel runs an on-demand WebRTC relay allocation probe (and in Cloudflare API mode, first fetches a short-lived ephemeral credential) and reports one of these outcomes:
+
+- **Success (protocol and latency in `ms`):** confirms a relay candidate was allocated over `UDP`, `TCP`, or `TLS` (e.g. `UDP` or `TLS` in `X ms`). You are ready to start the **Instance**.
+- **Malformed TURN URL:** verify every address uses a valid `turn:` or `turns:` scheme (no spaces, no `turn://`).
+- **Authentication failure or invalid Cloudflare credentials:** check the entered `TURN credential`, `TURN_SECRET`, or `TURN Key ID` + `API Token`, and confirm the key has not expired or been revoked.
+- **Timeout, firewall/NAT block, or Cloudflare API network error:** restrictive or corporate firewalls often block `UDP` port `3478`. Include a `turns:` `TLS` endpoint over `TCP` port `5349` or `443` (such as `turns:turn.cloudflare.com:5349?transport=tcp`) and verify internet connectivity.
+- **WebRTC unavailable in the panel runtime:** if the desktop webview does not expose WebRTC at that moment, the panel reports that relay allocation cannot be tested there (without blocking you from starting the **Instance**).
+
+### Understanding the External TURN transparency badge in the Room
+
+- **Visible to both Host and Guest:** whenever a **Normal Mode** **Instance** runs with external TURN configured, the **Room** displays the **External TURN** badge in the header (with a neutral label such as `Cloudflare`, `Metered`, or `ExpressTURN` when recognized) and an explanatory notice inside the **Video Call** preview modal.
+- **End-to-end encryption remains intact:** **Video Call** audio and video remain end-to-end encrypted in the browser between **Host** and **Guest**; the TURN relay operator only observes network metadata (IP addresses, timestamps, call duration, and packet volume), without accessing media content and without exposing full URLs, usernames, credentials, `TURN_SECRET`, or `API Token` to the UI or logs.
+- **Without external TURN:** when the **Instance** uses default STUN P2P only, the **External TURN** badge is not shown.
+- **Tor Mode never uses STUN/TURN:** **PULSO Tor** (**Tor Mode**) supports text **Ephemeral Messages** only, never runs a **Video Call**, never uses STUN or TURN, and never displays this badge.
 
 ---
 
