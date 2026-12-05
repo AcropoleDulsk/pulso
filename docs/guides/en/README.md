@@ -14,7 +14,7 @@
 
 ## Guides in this language
 
-1. **[Host Quick-Start Guide (`PULSO Tor` and `PULSO Local / Tunnel`)](./host-quickstart.md)** — Downloading, 3-step v1 opening without paid certificates (macOS Sequoia, Windows SmartScreen, and Linux without terminal), tray lifecycle, **"Stop and purge trace"**, and zero phone-home policy.
+1. **[Host Quick-Start Guide (`PULSO Tor` and `PULSO Local / Tunnel`)](./host-quickstart.md)** — Downloading, 3-step v1 opening without paid certificates (macOS Sequoia, Windows SmartScreen, and Linux without terminal), configuring and testing free RAM-only TURN, tray lifecycle, **"Stop and purge trace"**, and zero phone-home policy.
 2. **[Cryptographic Verification, Offline USB, Bridges & `.onion` Mirrors](./verification-offline-bridges.md)** — Verifying `SHA256SUMS` and `SHA256SUMS.asc` via PGP, 100% offline USB/pendrive operation, obtaining private bridges, and hosting community `.onion` mirrors.
 3. **[Operator Guide (`PULSO Server`)](./operator-server.md)** — Minimal profile vs. `--profile full` (Caddy + `coturn`), firewall ports, environment variables (`DETECT_EXTERNAL_IP`, `TRUST_PROXY`), 1-click templates (**Coolify**, **Portainer.io**, **Render**, **Fly.io**), and external TURN configuration.
 4. **[Tor Mode Architecture (`docs/tor-mode.md`)](../../tor-mode.md)** — Technical internals (`TorController`, `os.tmpdir()`, and `lyrebird`).

@@ -14,7 +14,7 @@
 
 ## 本语言指南目录
 
-1. **[房主快速入门指南（`PULSO Tor` 与 `PULSO 本地 / 隧道`）](./host-quickstart.md)** — 下载方式、v1 无付费签名证书时的 3 步打开方法（macOS Sequoia、Windows SmartScreen、Linux 图形界面免终端操作）、系统托盘生命周期、**“关闭并清除痕迹”**以及零后台回连（zero phone-home）策略。
+1. **[房主快速入门指南（`PULSO Tor` 与 `PULSO 本地 / 隧道`）](./host-quickstart.md)** — 下载方式、v1 无付费签名证书时的 3 步打开方法（macOS Sequoia、Windows SmartScreen、Linux 图形界面免终端操作）、仅内存免费 TURN 配置与连通性测试、系统托盘生命周期、**“关闭并清除痕迹”**以及零后台回连（zero phone-home）策略。
 2. **[密码学校验、U盘离线使用、网桥获取与 `.onion` 镜像指南](./verification-offline-bridges.md)** — 使用 PGP 校验 `SHA256SUMS` 与 `SHA256SUMS.asc`、100% 离线 U盘运行、获取私有网桥，以及社区托管 `.onion` 镜像的方法。
 3. **[运维者指南（`PULSO 服务器`）](./operator-server.md)** — 最小配置与 `--profile full`（Caddy + `coturn`）对比、防火墙端口、`DETECT_EXTERNAL_IP` / `TRUST_PROXY` 配置、一键模板（**Coolify**、**Portainer.io**、**Render**、**Fly.io**）以及外部 TURN 配置。
 4. **[Tor 模式技术架构（`docs/tor-mode.md`）](../../tor-mode.md)** — `TorController`、`os.tmpdir()` 与 `lyrebird` 实现说明。

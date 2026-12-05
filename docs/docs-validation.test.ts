@@ -430,6 +430,82 @@ describe('Technical coverage across all 4 locales and tor-mode.md', () => {
     }
   });
 
+  const TURN_GUIDE_LOCALE_MARKERS: Record<
+    Locale,
+    {
+      advancedOptions: string;
+      testButton: string;
+      turnBadge: string;
+      cloudflareQuota: string;
+      torMode: string;
+      videoCall: string;
+    }
+  > = {
+    'pt-br': {
+      advancedOptions: 'Opções avançadas (TURN externo em RAM)',
+      testButton: 'Testar conectividade TURN',
+      turnBadge: 'TURN externo',
+      cloudflareQuota: '1.000 GB',
+      torMode: 'Modo Tor',
+      videoCall: 'Chamada de Vídeo',
+    },
+    en: {
+      advancedOptions: 'Advanced options (RAM-only external TURN)',
+      testButton: 'Test TURN connectivity',
+      turnBadge: 'External TURN',
+      cloudflareQuota: '1,000 GB',
+      torMode: 'Tor Mode',
+      videoCall: 'Video Call',
+    },
+    es: {
+      advancedOptions: 'Opciones avanzadas (TURN externo en RAM)',
+      testButton: 'Probar conectividad TURN',
+      turnBadge: 'TURN externo',
+      cloudflareQuota: '1.000 GB',
+      torMode: 'Modo Tor',
+      videoCall: 'Videollamada',
+    },
+    'zh-CN': {
+      advancedOptions: '高级选项（仅内存中的外部 TURN）',
+      testButton: '测试 TURN 连通性',
+      turnBadge: '外部 TURN',
+      cloudflareQuota: '1,000 GB',
+      torMode: 'Tor 模式',
+      videoCall: '视频通话',
+    },
+  };
+
+  it('covers free RAM-only TURN configuration, connectivity testing, and transparency badge in host-quickstart.md for all locales', () => {
+    for (const locale of LOCALES) {
+      const doc = readGuide(locale, 'host-quickstart.md');
+      const markers = TURN_GUIDE_LOCALE_MARKERS[locale];
+
+      for (const [key, expected] of Object.entries(markers)) {
+        expect(doc, `${locale}: missing ${key} (${expected})`).toContain(expected);
+      }
+
+      for (const sharedMarker of [
+        'Cloudflare Realtime TURN',
+        'TURN Key ID',
+        'API Token',
+        'Metered',
+        'ExpressTURN',
+        'coturn',
+        'TURN_SECRET',
+        'Always Free',
+        'open-relay',
+        'phone-home',
+        'UDP',
+        'TCP',
+        'TLS',
+        'ms',
+        './operator-server.md',
+      ]) {
+        expect(doc, `${locale}: missing ${sharedMarker}`).toContain(sharedMarker);
+      }
+    }
+  });
+
   it('covers PGP/SHA-256 verification, offline USB, private bridges, and .onion mirrors in verification-offline-bridges.md for all locales', () => {
     for (const locale of LOCALES) {
       const doc = readGuide(locale, 'verification-offline-bridges.md');
