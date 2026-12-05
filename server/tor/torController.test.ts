@@ -56,7 +56,7 @@ describe('resolveTorBinary', () => {
   const tempDirs: string[] = [];
 
   function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'pulso-tor-bin-'));
+    const dir = mkdtempSync(join(tmpdir(), 'pulso-test-tor-bin-'));
     tempDirs.push(dir);
     return dir;
   }
@@ -396,7 +396,7 @@ describe('TorController lifecycle (Duplex + real temp tor_data + dummy tor execu
   const tempDirs: string[] = [];
 
   function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'pulso-tor-ctrl-'));
+    const dir = mkdtempSync(join(tmpdir(), 'pulso-test-tor-ctrl-'));
     tempDirs.push(dir);
     return dir;
   }
@@ -817,7 +817,7 @@ describe('TorController real loopback TCP integration', () => {
   const tempDirs: string[] = [];
 
   function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'pulso-tor-tcp-'));
+    const dir = mkdtempSync(join(tmpdir(), 'pulso-test-tor-tcp-'));
     tempDirs.push(dir);
     return dir;
   }
@@ -1126,7 +1126,7 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
   const tempDirs: string[] = [];
 
   function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'pulso-tor-bridge-'));
+    const dir = mkdtempSync(join(tmpdir(), 'pulso-test-tor-bridge-'));
     tempDirs.push(dir);
     return dir;
   }
@@ -1348,6 +1348,7 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
     expect(DEFAULT_STARTUP_TIMEOUT_MS).toBe(120_000);
     expect(DEFAULT_BRIDGE_STARTUP_TIMEOUT_MS).toBe(180_000);
 
+    const realSetTimeout = globalThis.setTimeout;
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
     });
@@ -1416,9 +1417,10 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
     expect(rejected).toBe(false);
 
     await vi.advanceTimersByTimeAsync(60_000);
-    for (let i = 0; i < 40 && !rejected; i++) {
-      await new Promise((r) => setImmediate(r));
-      await vi.advanceTimersByTimeAsync(50);
+    const waitDeadline = performance.now() + 5_000;
+    while (!rejected && performance.now() < waitDeadline) {
+      await new Promise((r) => realSetTimeout(r, 5));
+      await vi.advanceTimersByTimeAsync(100);
     }
     await startPromise;
     expect(rejected).toBe(true);
@@ -1607,43 +1609,42 @@ describe('TorController bridge modes, progress phases, stall detection, and zero
 
     const startPromise = controller.start();
 
-    // Flush real async fs I/O (purgeStaleTorDataDirs, writeFile, readFile) while fake timers are active
-    let reached10 = false;
-    progress10Promise.then(() => {
-      reached10 = true;
-    });
-    for (let i = 0; i < 200 && !reached10; i++) {
-      await new Promise((r) => setImmediate(r));
-      await vi.advanceTimersByTimeAsync(15);
+    try {
+      await Promise.race([
+        progress10Promise,
+        startPromise.then(() => {
+          throw new Error('TorController.start() resolved before reaching bootstrap progress 10');
+        }),
+      ]);
+      expect(controller.getState().bootstrapProgress).toBe(10);
+
+      // Advance past the direct-mode 25s stall window: Snowflake must NOT stall at 30s
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(stalls).toEqual([]);
+      expect(controller.getState().stalled).toBe(false);
+
+      // Advance past the 120s bridge stall window: stall should now be emitted
+      await vi.advanceTimersByTimeAsync(95_000);
+      expect(stalls).toHaveLength(1);
+      expect(stalls[0]).toMatchObject({
+        reason: 'bootstrap_stalled',
+        bridgeMode: 'snowflake',
+        progress: 10,
+        tag: 'conn_done',
+      });
+
+      serverStream.write(
+        '650 STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"\r\n',
+      );
+      serverStream.write(`650 HS_DESC UPLOADED ${serviceId} NO_AUTH $HSD1\r\n`);
+
+      await expect(startPromise).resolves.toBe(`http://${serviceId}.onion`);
+      expect(controller.getState().stalled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await controller.stop().catch(() => {});
+      await startPromise.catch(() => {});
     }
-    expect(controller.getState().bootstrapProgress).toBe(10);
-
-    // Advance past the direct-mode 25s stall window: Snowflake must NOT stall at 30s
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(stalls).toEqual([]);
-    expect(controller.getState().stalled).toBe(false);
-
-    // Advance past the 120s bridge stall window: stall should now be emitted
-    await vi.advanceTimersByTimeAsync(95_000);
-    expect(stalls).toHaveLength(1);
-    expect(stalls[0]).toMatchObject({
-      reason: 'bootstrap_stalled',
-      bridgeMode: 'snowflake',
-      progress: 10,
-      tag: 'conn_done',
-    });
-
-    serverStream.write(
-      '650 STATUS_CLIENT NOTICE BOOTSTRAP PROGRESS=100 TAG=done SUMMARY="Done"\r\n',
-    );
-    serverStream.write(`650 HS_DESC UPLOADED ${serviceId} NO_AUTH $HSD1\r\n`);
-
-    await expect(startPromise).resolves.toBe(`http://${serviceId}.onion`);
-    expect(controller.getState().stalled).toBe(false);
-
-    const stopPromise = controller.stop();
-    await vi.advanceTimersByTimeAsync(100);
-    await stopPromise;
   });
 
   it('drains heavy Tor stdout output (>256 KB) without deadlocking and emits redacted log events', async () => {
@@ -1751,7 +1752,7 @@ process.on('SIGTERM', () => process.exit(0));
 
   it('spawns tor with cwd set to lyrebird directory when lyrebirdBinaryPath contains spaces', async () => {
     // Create a directory hierarchy with a space in the path to simulate PULSO Tor.app
-    const sandbox = mkdtempSync(join(tmpdir(), 'pulso-tor-space-cwd-'));
+    const sandbox = mkdtempSync(join(tmpdir(), 'pulso-test-tor-space-cwd-'));
     // Insert a space-containing segment after mkdtempSync (which produces a unique temp dir)
     const appDir = join(sandbox, 'PULSO Tor.app', 'Contents', 'Resources', 'tor');
     tempDirs.push(sandbox);

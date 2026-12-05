@@ -9,9 +9,12 @@ const FLAG_H264_RBSP_STUFFED = 0x01;
 const FLAG_AV1_ORIG_SIZE_EMBEDDED = 0x02;
 const FLAG_VP8_KEY_HEADER = 0x04;
 const FLAG_ZERO_UNENCRYPTED_HEADER = 0x08;
+const H264_UNENCRYPTED_SLICE_HEADER_BYTES = 2 as const;
+const MAX_CACHED_AAD_PREFIXES = 64;
 
 const textEncoder = new TextEncoder();
 const AAD_DOMAIN_BYTES = encodeUtf8('pulso-media-e2ee-v1|');
+const aadPrefixCache = new Map<string, Uint8Array<ArrayBuffer>>();
 
 export type MediaKind = 'audio' | 'video';
 export type MediaDirection = 'host-to-guest' | 'guest-to-host';
@@ -92,6 +95,13 @@ export function normalizeMediaCodec(mimeType?: string, mediaKind?: MediaKind): M
   return 'unknown';
 }
 
+function asArrayBufferView(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
+  return new Uint8Array(bytes);
+}
+
 export function computeMediaFrameIv(
   salt: Uint8Array,
   counter: number,
@@ -104,13 +114,17 @@ export function computeMediaFrameIv(
   }
 
   const iv = new Uint8Array(MEDIA_E2EE_SALT_BYTES);
-  const ctrBytes = new Uint8Array(6);
-  writeUint48Be(ctrBytes, 0, counter);
-
+  const high16 = Math.floor(counter / 0x1_0000_0000);
+  const low32 = counter >>> 0;
   for (let i = 0; i < 6; i++) {
     iv[i] = salt[i];
-    iv[6 + i] = salt[6 + i] ^ ctrBytes[i];
   }
+  iv[6] = salt[6] ^ ((high16 >>> 8) & 0xff);
+  iv[7] = salt[7] ^ (high16 & 0xff);
+  iv[8] = salt[8] ^ ((low32 >>> 24) & 0xff);
+  iv[9] = salt[9] ^ ((low32 >>> 16) & 0xff);
+  iv[10] = salt[10] ^ ((low32 >>> 8) & 0xff);
+  iv[11] = salt[11] ^ (low32 & 0xff);
   return iv;
 }
 
@@ -226,21 +240,37 @@ function parseTrailer(trailer: Uint8Array): {
   return { flags, keyGeneration, counter };
 }
 
-function buildMediaFrameAad(
-  context: MediaCipherContext,
-  trailer: Uint8Array,
-  unencryptedHeader: Uint8Array,
-): Uint8Array<ArrayBuffer> {
-  return concatBytes(
+function getAadPrefix(context: MediaCipherContext): Uint8Array<ArrayBuffer> {
+  const cacheKey = `${context.roomCode}\0${context.callId}\0${context.direction}\0${context.mediaKind}\0${context.codec}`;
+  const cached = aadPrefixCache.get(cacheKey);
+  if (cached) return cached;
+
+  const prefix = concatBytes(
     AAD_DOMAIN_BYTES,
     encodeLengthPrefixedUtf8(context.roomCode),
     encodeLengthPrefixedUtf8(context.callId),
     encodeLengthPrefixedUtf8(context.direction),
     encodeLengthPrefixedUtf8(context.mediaKind),
     encodeLengthPrefixedUtf8(context.codec),
-    trailer,
-    unencryptedHeader,
   );
+  if (aadPrefixCache.size >= MAX_CACHED_AAD_PREFIXES) {
+    aadPrefixCache.clear();
+  }
+  aadPrefixCache.set(cacheKey, prefix);
+  return prefix;
+}
+
+function buildMediaFrameAad(
+  context: MediaCipherContext,
+  trailer: Uint8Array,
+  aadHeader: Uint8Array,
+): Uint8Array<ArrayBuffer> {
+  const prefix = getAadPrefix(context);
+  const aad = new Uint8Array(prefix.length + trailer.length + aadHeader.length);
+  aad.set(prefix, 0);
+  aad.set(trailer, prefix.length);
+  aad.set(aadHeader, prefix.length + trailer.length);
+  return aad;
 }
 
 function countTrailingZeros(bytes: Uint8Array): number {
@@ -255,27 +285,76 @@ function countTrailingZeros(bytes: Uint8Array): number {
   return zeros;
 }
 
+function scanRbspStuff(
+  input: Uint8Array,
+  initialZeroCount: number,
+): { insertions: number; endZeros: number } {
+  let insertions = 0;
+  let zeros = Math.min(2, Math.max(0, initialZeroCount));
+  for (let i = 0; i < input.length; i++) {
+    const b = input[i];
+    if (zeros === 2 && b <= 0x03) {
+      insertions++;
+      zeros = 0;
+    }
+    zeros = b === 0x00 ? Math.min(2, zeros + 1) : 0;
+  }
+  return { insertions, endZeros: zeros };
+}
+
+function writeRbspStuffed(
+  input: Uint8Array,
+  target: Uint8Array,
+  targetOffset: number,
+  initialZeroCount: number,
+): { nextOffset: number; endZeros: number } {
+  let writePos = targetOffset;
+  let zeros = Math.min(2, Math.max(0, initialZeroCount));
+  for (let i = 0; i < input.length; i++) {
+    const b = input[i];
+    if (zeros === 2 && b <= 0x03) {
+      target[writePos++] = 0x03;
+      zeros = 0;
+    }
+    target[writePos++] = b;
+    zeros = b === 0x00 ? Math.min(2, zeros + 1) : 0;
+  }
+  return { nextOffset: writePos, endZeros: zeros };
+}
+
+function buildStuffedH264Frame(
+  header: Uint8Array,
+  cipherAndTag: Uint8Array,
+  trailer: Uint8Array,
+): Uint8Array<ArrayBuffer> {
+  const initZeros = countTrailingZeros(header);
+  const cipherScan = scanRbspStuff(cipherAndTag, initZeros);
+  const trailerScan = scanRbspStuff(trailer, cipherScan.endZeros);
+  const out = new Uint8Array(
+    header.length +
+      cipherAndTag.length +
+      trailer.length +
+      cipherScan.insertions +
+      trailerScan.insertions,
+  );
+  out.set(header, 0);
+  const afterCipher = writeRbspStuffed(cipherAndTag, out, header.length, initZeros);
+  writeRbspStuffed(trailer, out, afterCipher.nextOffset, afterCipher.endZeros);
+  return out;
+}
+
 /**
  * Deterministic H.264 Annex B RBSP emulation-prevention stuffing (`0x03` before `00/01/02/03` after two zeros).
  * Prevents accidental `0x000001` / `0x00000001` start-code collisions in ciphertext/tag/trailer.
  */
 export function rbspStuff(input: Uint8Array, initialZeroCount = 0): Uint8Array<ArrayBuffer> {
-  const out: number[] = [];
-  let zeros = Math.min(2, Math.max(0, initialZeroCount));
-  for (let i = 0; i < input.length; i++) {
-    const b = input[i];
-    if (zeros === 2 && b <= 0x03) {
-      out.push(0x03);
-      zeros = 0;
-    }
-    out.push(b);
-    if (b === 0x00) {
-      zeros = Math.min(2, zeros + 1);
-    } else {
-      zeros = 0;
-    }
+  const { insertions } = scanRbspStuff(input, initialZeroCount);
+  if (insertions === 0) {
+    return new Uint8Array(input);
   }
-  return new Uint8Array(out);
+  const out = new Uint8Array(input.length + insertions);
+  writeRbspStuffed(input, out, 0, initialZeroCount);
+  return out;
 }
 
 /**
@@ -285,7 +364,8 @@ export function rbspUnstuff(
   stuffed: Uint8Array,
   initialZeroCount = 0,
 ): Uint8Array<ArrayBuffer> | null {
-  const out: number[] = [];
+  const out = new Uint8Array(stuffed.length);
+  let writePos = 0;
   let zeros = Math.min(2, Math.max(0, initialZeroCount));
   for (let i = 0; i < stuffed.length; i++) {
     const b = stuffed[i];
@@ -301,14 +381,14 @@ export function rbspUnstuff(
         return null;
       }
     }
-    out.push(b);
+    out[writePos++] = b;
     if (b === 0x00) {
       zeros = Math.min(2, zeros + 1);
     } else {
       zeros = 0;
     }
   }
-  return new Uint8Array(out);
+  return out.subarray(0, writePos);
 }
 
 function findH264SplitOffset(data: Uint8Array): number {
@@ -333,15 +413,61 @@ function findH264SplitOffset(data: Uint8Array): number {
       break;
     }
     const nalType = data[nalHeaderOffset] & 0x1f;
-    const payloadOffset = nalHeaderOffset + 1;
-    lastPayloadOffset = payloadOffset;
-    // VCL NALUs (types 1..5): keep leading non-VCL NALUs + this VCL NALU's start code & 1-byte header
+    const naluHeaderEnd = nalHeaderOffset + 1;
+    // VCL NALUs (types 1..5): preserve leading non-VCL NALUs + this VCL NALU's start code,
+    // 1-byte header, and 2 slice-header bytes (`first_mb_in_slice` + `slice_type`/`pps_id`)
+    // so WebRTC RTP depacketizers preserve frame boundaries (`is_first_packet_in_frame`).
     if (nalType >= 1 && nalType <= 5) {
-      return payloadOffset;
+      return Math.min(data.length, naluHeaderEnd + H264_UNENCRYPTED_SLICE_HEADER_BYTES);
     }
-    i = payloadOffset;
+    lastPayloadOffset = naluHeaderEnd;
+    i = naluHeaderEnd;
   }
   return lastPayloadOffset;
+}
+
+/**
+ * Canonicalizes 3-byte Annex B start codes (`0x000001`) to 4-byte (`0x00000001`) for H.264 AAD
+ * because RFC 6184 strips start codes on the wire and depacketizers re-emit 4-byte start codes.
+ */
+function canonicalizeH264HeaderForAad(header: Uint8Array): Uint8Array {
+  let threeByteCount = 0;
+  let i = 0;
+  while (i <= header.length - 3) {
+    if (header[i] === 0x00 && header[i + 1] === 0x00 && header[i + 2] === 0x01) {
+      if (i === 0 || header[i - 1] !== 0x00) {
+        threeByteCount++;
+      }
+      i += 3;
+      continue;
+    }
+    i++;
+  }
+  if (threeByteCount === 0) {
+    return header;
+  }
+
+  const out = new Uint8Array(header.length + threeByteCount);
+  let src = 0;
+  let dst = 0;
+  while (src < header.length) {
+    if (
+      src <= header.length - 3 &&
+      header[src] === 0x00 &&
+      header[src + 1] === 0x00 &&
+      header[src + 2] === 0x01 &&
+      (src === 0 || header[src - 1] !== 0x00)
+    ) {
+      out[dst++] = 0x00;
+      out[dst++] = 0x00;
+      out[dst++] = 0x00;
+      out[dst++] = 0x01;
+      src += 3;
+    } else {
+      out[dst++] = header[src++];
+    }
+  }
+  return out;
 }
 
 interface ParsedAv1Obu {
@@ -396,14 +522,65 @@ const AV1_STRUCTURAL_OBU_TYPES = new Set([
   15, // OBU_PADDING
 ]);
 
+const AV1_RTP_STRIPPED_OBU_TYPES = new Set([
+  2, // OBU_TEMPORAL_DELIMITER (stripped by WebRTC AV1 RTP packetizer per RFC/AOM spec)
+  15, // OBU_PADDING
+]);
+
+function buildAv1AadHeader(
+  frame: Uint8Array,
+  obus: ParsedAv1Obu[],
+  targetObu: ParsedAv1Obu,
+  rewrittenSizeLeb?: Uint8Array,
+): Uint8Array {
+  let hasStrippedPrefix = false;
+  let prefixBytes = 0;
+  for (const obu of obus) {
+    if (obu === targetObu) break;
+    if (AV1_RTP_STRIPPED_OBU_TYPES.has(obu.obuType)) {
+      hasStrippedPrefix = true;
+    } else {
+      prefixBytes += obu.payloadEnd - obu.start;
+    }
+  }
+
+  if (!hasStrippedPrefix && !rewrittenSizeLeb) {
+    return frame.subarray(0, targetObu.payloadStart);
+  }
+
+  const targetHeaderBytes = targetObu.headerEnd - targetObu.start;
+  const targetSizeSlice =
+    rewrittenSizeLeb ?? frame.subarray(targetObu.headerEnd, targetObu.payloadStart);
+  const out = new Uint8Array(prefixBytes + targetHeaderBytes + targetSizeSlice.length);
+  let offset = 0;
+  for (const obu of obus) {
+    if (obu === targetObu) break;
+    if (AV1_RTP_STRIPPED_OBU_TYPES.has(obu.obuType)) continue;
+    const slice = frame.subarray(obu.start, obu.payloadEnd);
+    out.set(slice, offset);
+    offset += slice.length;
+  }
+  const targetHdrSlice = frame.subarray(targetObu.start, targetObu.headerEnd);
+  out.set(targetHdrSlice, offset);
+  offset += targetHdrSlice.length;
+  out.set(targetSizeSlice, offset);
+  return out;
+}
+
 function parseAv1Obus(data: Uint8Array): ParsedAv1Obu[] | null {
   const obus: ParsedAv1Obu[] = [];
   let pos = 0;
   while (pos < data.length) {
     const b0 = data[pos];
+    if ((b0 & 0x80) !== 0) {
+      return null;
+    }
     const obuType = (b0 >> 3) & 0x0f;
     const hasExtension = (b0 & 0x04) !== 0;
     const hasSizeField = (b0 & 0x02) !== 0;
+    if (obuType === 2 && ((b0 & 0x01) !== 0 || hasExtension)) {
+      return null;
+    }
     const headerLen = 1 + (hasExtension ? 1 : 0);
     const headerEnd = pos + headerLen;
     if (headerEnd > data.length) {
@@ -413,6 +590,9 @@ function parseAv1Obus(data: Uint8Array): ParsedAv1Obu[] | null {
     if (hasSizeField) {
       const leb = decodeLeb128(data, headerEnd);
       if (!leb) {
+        return null;
+      }
+      if (obuType === 2 && leb.value !== 0) {
         return null;
       }
       const payloadStart = headerEnd + leb.bytesRead;
@@ -469,6 +649,7 @@ function prepareEncryptionParts(
   context: MediaCipherContext,
 ): {
   unencryptedHeader: Uint8Array;
+  aadHeader: Uint8Array;
   plaintextToEncrypt: Uint8Array;
   flags: number;
   shouldFreePlaintext: boolean;
@@ -477,40 +658,51 @@ function prepareEncryptionParts(
     case 'vp8': {
       const desiredHeaderLen = frameType === 'key' ? 10 : 3;
       if (frame.byteLength < desiredHeaderLen) {
+        const empty = frame.subarray(0, 0);
         return {
-          unencryptedHeader: frame.subarray(0, 0),
+          unencryptedHeader: empty,
+          aadHeader: empty,
           plaintextToEncrypt: frame,
           flags: FLAG_ZERO_UNENCRYPTED_HEADER,
           shouldFreePlaintext: false,
         };
       }
+      const unencryptedHeader = frame.subarray(0, desiredHeaderLen);
       return {
-        unencryptedHeader: frame.subarray(0, desiredHeaderLen),
+        unencryptedHeader,
+        aadHeader: unencryptedHeader,
         plaintextToEncrypt: frame.subarray(desiredHeaderLen),
         flags: frameType === 'key' ? FLAG_VP8_KEY_HEADER : 0,
         shouldFreePlaintext: false,
       };
     }
 
-    case 'vp9':
+    case 'vp9': {
+      const empty = frame.subarray(0, 0);
       return {
-        unencryptedHeader: frame.subarray(0, 0),
+        unencryptedHeader: empty,
+        aadHeader: empty,
         plaintextToEncrypt: frame,
         flags: FLAG_ZERO_UNENCRYPTED_HEADER,
         shouldFreePlaintext: false,
       };
+    }
 
     case 'opus': {
       if (frame.byteLength === 0) {
+        const empty = frame.subarray(0, 0);
         return {
-          unencryptedHeader: frame.subarray(0, 0),
+          unencryptedHeader: empty,
+          aadHeader: empty,
           plaintextToEncrypt: frame,
           flags: FLAG_ZERO_UNENCRYPTED_HEADER,
           shouldFreePlaintext: false,
         };
       }
+      const unencryptedHeader = frame.subarray(0, 1);
       return {
-        unencryptedHeader: frame.subarray(0, 1),
+        unencryptedHeader,
+        aadHeader: unencryptedHeader,
         plaintextToEncrypt: frame.subarray(1),
         flags: 0,
         shouldFreePlaintext: false,
@@ -519,8 +711,10 @@ function prepareEncryptionParts(
 
     case 'h264': {
       const splitOffset = findH264SplitOffset(frame);
+      const unencryptedHeader = frame.subarray(0, splitOffset);
       return {
-        unencryptedHeader: frame.subarray(0, splitOffset),
+        unencryptedHeader,
+        aadHeader: canonicalizeH264HeaderForAad(unencryptedHeader),
         plaintextToEncrypt: frame.subarray(splitOffset),
         flags: FLAG_H264_RBSP_STUFFED,
         shouldFreePlaintext: false,
@@ -530,8 +724,10 @@ function prepareEncryptionParts(
     case 'av1': {
       const obus = parseAv1Obus(frame);
       if (!obus) {
+        const empty = frame.subarray(0, 0);
         return {
-          unencryptedHeader: frame.subarray(0, 0),
+          unencryptedHeader: empty,
+          aadHeader: empty,
           plaintextToEncrypt: frame,
           flags: FLAG_ZERO_UNENCRYPTED_HEADER,
           shouldFreePlaintext: false,
@@ -542,6 +738,7 @@ function prepareEncryptionParts(
       if (!targetObu.hasSizeField) {
         return {
           unencryptedHeader: frame.subarray(0, targetObu.payloadStart),
+          aadHeader: buildAv1AadHeader(frame, obus, targetObu),
           plaintextToEncrypt: plainSuffix,
           flags: 0,
           shouldFreePlaintext: false,
@@ -558,6 +755,7 @@ function prepareEncryptionParts(
         const newLeb = encodeLeb128(newSize);
         return {
           unencryptedHeader: concatBytes(frame.subarray(0, targetObu.headerEnd), newLeb),
+          aadHeader: buildAv1AadHeader(frame, obus, targetObu, newLeb),
           plaintextToEncrypt: plainSuffix,
           flags: 0,
           shouldFreePlaintext: false,
@@ -574,19 +772,23 @@ function prepareEncryptionParts(
       const newLeb = encodeLeb128(newSize);
       return {
         unencryptedHeader: concatBytes(frame.subarray(0, targetObu.headerEnd), newLeb),
+        aadHeader: buildAv1AadHeader(frame, obus, targetObu, newLeb),
         plaintextToEncrypt: embeddedPlaintext,
         flags: FLAG_AV1_ORIG_SIZE_EMBEDDED,
         shouldFreePlaintext: true,
       };
     }
 
-    default:
+    default: {
+      const empty = frame.subarray(0, 0);
       return {
-        unencryptedHeader: frame.subarray(0, 0),
+        unencryptedHeader: empty,
+        aadHeader: empty,
         plaintextToEncrypt: frame,
         flags: FLAG_ZERO_UNENCRYPTED_HEADER,
         shouldFreePlaintext: false,
       };
+    }
   }
 }
 
@@ -605,11 +807,9 @@ export async function encryptMediaFrame(
   const prepared = prepareEncryptionParts(frame, frameType, context);
   const trailer = buildTrailer(prepared.flags, keyMaterial.keyGeneration, counter);
   const iv = computeMediaFrameIv(keyMaterial.salt, counter);
-  const aad = buildMediaFrameAad(context, trailer, prepared.unencryptedHeader);
+  const aad = buildMediaFrameAad(context, trailer, prepared.aadHeader);
 
-  let plaintextCopy: Uint8Array<ArrayBuffer> | null = null;
   try {
-    plaintextCopy = new Uint8Array(prepared.plaintextToEncrypt);
     const cipherBuf = await subtle.encrypt(
       {
         name: 'AES-GCM',
@@ -618,19 +818,23 @@ export async function encryptMediaFrame(
         tagLength: MEDIA_E2EE_GCM_TAG_BYTES * 8,
       },
       keyMaterial.key,
-      plaintextCopy,
+      asArrayBufferView(prepared.plaintextToEncrypt),
     );
     const cipherAndTag = new Uint8Array(cipherBuf);
 
     if (context.codec === 'h264') {
-      const bodyWithTrailer = concatBytes(cipherAndTag, trailer);
-      const stuffedBody = rbspStuff(bodyWithTrailer, countTrailingZeros(prepared.unencryptedHeader));
-      return concatBytes(prepared.unencryptedHeader, stuffedBody);
+      return buildStuffedH264Frame(prepared.unencryptedHeader, cipherAndTag, trailer);
     }
 
-    return concatBytes(prepared.unencryptedHeader, cipherAndTag, trailer);
+    const headerLen = prepared.unencryptedHeader.length;
+    const out = new Uint8Array(headerLen + cipherAndTag.length + trailer.length);
+    if (headerLen > 0) {
+      out.set(prepared.unencryptedHeader, 0);
+    }
+    out.set(cipherAndTag, headerLen);
+    out.set(trailer, headerLen + cipherAndTag.length);
+    return out;
   } finally {
-    plaintextCopy?.fill(0);
     if (prepared.shouldFreePlaintext) {
       prepared.plaintextToEncrypt.fill(0);
     }
@@ -642,6 +846,7 @@ function parseDecryptionParts(
   context: MediaCipherContext,
 ): {
   unencryptedHeader: Uint8Array;
+  aadHeader: Uint8Array;
   cipherAndTag: Uint8Array;
   trailer: Uint8Array;
   flags: number;
@@ -665,6 +870,7 @@ function parseDecryptionParts(
     }
     return {
       unencryptedHeader,
+      aadHeader: canonicalizeH264HeaderForAad(unencryptedHeader),
       cipherAndTag: unstuffed.subarray(0, trailerStart),
       trailer,
       ...parsedTrailer,
@@ -684,6 +890,7 @@ function parseDecryptionParts(
 
   let unencryptedHeaderLen = 0;
   let av1TargetObu: ParsedAv1Obu | undefined;
+  let customAadHeader: Uint8Array | undefined;
 
   switch (context.codec) {
     case 'vp8': {
@@ -710,6 +917,7 @@ function parseDecryptionParts(
         }
         av1TargetObu = selectAv1TargetObu(obus);
         unencryptedHeaderLen = av1TargetObu.payloadStart;
+        customAadHeader = buildAv1AadHeader(frame, obus, av1TargetObu);
       }
       break;
     }
@@ -723,8 +931,10 @@ function parseDecryptionParts(
     return null;
   }
 
+  const unencryptedHeader = frame.subarray(0, unencryptedHeaderLen);
   return {
-    unencryptedHeader: frame.subarray(0, unencryptedHeaderLen),
+    unencryptedHeader,
+    aadHeader: customAadHeader ?? unencryptedHeader,
     cipherAndTag: frame.subarray(unencryptedHeaderLen, trailerStart),
     trailer,
     ...parsedTrailer,
@@ -764,11 +974,10 @@ export async function decryptMediaFrame(
   }
 
   const iv = computeMediaFrameIv(keyMaterial.salt, parsed.counter);
-  const aad = buildMediaFrameAad(context, parsed.trailer, parsed.unencryptedHeader);
+  const aad = buildMediaFrameAad(context, parsed.trailer, parsed.aadHeader);
 
   let decryptedBytes: Uint8Array<ArrayBuffer> | null = null;
   try {
-    const cipherCopy = new Uint8Array(parsed.cipherAndTag);
     const plainBuf = await subtle.decrypt(
       {
         name: 'AES-GCM',
@@ -777,7 +986,7 @@ export async function decryptMediaFrame(
         tagLength: MEDIA_E2EE_GCM_TAG_BYTES * 8,
       },
       keyMaterial.key,
-      cipherCopy,
+      asArrayBufferView(parsed.cipherAndTag),
     );
     decryptedBytes = new Uint8Array(plainBuf);
   } catch {
@@ -820,7 +1029,17 @@ export async function decryptMediaFrame(
     };
   }
 
-  const restored = concatBytes(parsed.unencryptedHeader, decryptedBytes);
+  if (parsed.unencryptedHeader.byteLength === 0) {
+    return {
+      plaintext: decryptedBytes,
+      keyGeneration: parsed.keyGeneration,
+      counter: parsed.counter,
+    };
+  }
+
+  const restored = new Uint8Array(parsed.unencryptedHeader.byteLength + decryptedBytes.byteLength);
+  restored.set(parsed.unencryptedHeader, 0);
+  restored.set(decryptedBytes, parsed.unencryptedHeader.byteLength);
   decryptedBytes.fill(0);
   return {
     plaintext: restored,

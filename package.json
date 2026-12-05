@@ -8,11 +8,12 @@
     "dev:client": "vite",
     "dev:server": "tsx watch server/index.ts",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.tests.json --noEmit",
-    "build": "npm run typecheck && vite build && node scripts/build-server.mjs",
+    "build": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && vite build && node scripts/build-server.mjs",
     "build:desktop-ui": "vite build --config vite.desktop.config.ts",
     "dev:desktop-ui": "vite --config vite.desktop.config.ts",
     "build:sidecar": "node scripts/build-sidecar.mjs",
     "package:desktop": "node scripts/package-desktop.mjs",
+    "build:mac-arm64": "node scripts/build-macos-arm64.mjs",
     "start": "node dist/server/index.js",
     "start:tor": "tsx server/torLauncher.ts",
     "start:tunnel": "tsx server/sidecar.ts --mode local --tunnel --port 3001",
@@ -20,7 +21,8 @@
     "test": "vitest run",
     "test:snowflake": "PULSO_LIVE_TOR_TEST=1 vitest run server/tor/snowflake.live.test.ts",
     "test:watch": "vitest",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:video-perf": "vitest run src/media/mediaE2eePerformance.test.ts && playwright test e2e/video-e2ee-performance.spec.ts"
   },
   "dependencies": {
     "@fastify/static": "^11.0.0",

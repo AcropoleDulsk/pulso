@@ -5,6 +5,7 @@ import {
   decryptMediaFrame,
   encryptMediaFrame,
   normalizeMediaCodec,
+  type MediaCodec,
   type MediaDirection,
   type MediaFrameType,
   type MediaKeyMaterial,
@@ -14,6 +15,7 @@ import type { DerivedMediaKeyBundle } from './mediaE2eeKeys';
 
 export interface RtcEncodedFrameMetadataLike {
   mimeType?: string;
+  payloadType?: number;
 }
 
 export interface RtcEncodedFrameLike {
@@ -42,6 +44,7 @@ export interface RtcTransformEventLike {
 export type MediaWorkerInboundMessage =
   | { type: 'ping'; requestId: string }
   | { type: 'set_keys'; requestId: string; bundle: DerivedMediaKeyBundle; overlapWindowMs?: number }
+  | { type: 'set_codec_map'; codecs: Record<number, MediaCodec> }
   | { type: 'generate_key_frame' }
   | { type: 'destroy' };
 
@@ -121,6 +124,7 @@ export function createMediaE2eeWorkerController(
   const inboundAudioWindows = new Map<number, AntiReplayWindow>();
   const inboundVideoWindows = new Map<number, AntiReplayWindow>();
   const overlapTimers = new Map<number, ReturnType<typeof setTimeout>>();
+  const codecByPayloadType = new Map<number, MediaCodec>();
 
   const videoEncryptTransformers = new Set<RtcRtpScriptTransformerLike>();
 
@@ -201,9 +205,28 @@ export function createMediaE2eeWorkerController(
       return;
     }
 
+    if (message.type === 'set_codec_map') {
+      if (destroyed) return;
+      for (const [ptRaw, codec] of Object.entries(message.codecs)) {
+        const pt = Number(ptRaw);
+        if (!Number.isInteger(pt) || pt < 0 || pt > 127) continue;
+        if (
+          codec === 'vp8' ||
+          codec === 'vp9' ||
+          codec === 'h264' ||
+          codec === 'av1' ||
+          codec === 'opus'
+        ) {
+          codecByPayloadType.set(pt, codec);
+        }
+      }
+      return;
+    }
+
     if (message.type === 'destroy') {
       destroyed = true;
       wipeAllKeys();
+      codecByPayloadType.clear();
       videoEncryptTransformers.clear();
       options.postMessage({ type: 'destroyed' });
       return;
@@ -217,6 +240,7 @@ export function createMediaE2eeWorkerController(
 
       if (callChanged) {
         wipeAllKeys();
+        codecByPayloadType.clear();
       }
 
       activeRoomCode = bundle.roomCode;
@@ -306,8 +330,19 @@ export function createMediaE2eeWorkerController(
         }
 
         const role = attachOptions.localRole ?? activeLocalRole;
-        const mimeType = frame.getMetadata?.().mimeType;
-        const codec = normalizeMediaCodec(mimeType, attachOptions.mediaKind);
+        const metadata = frame.getMetadata?.();
+        const codecFromMime = metadata?.mimeType
+          ? normalizeMediaCodec(metadata.mimeType, attachOptions.mediaKind)
+          : 'unknown';
+        const codec: MediaCodec =
+          codecFromMime !== 'unknown'
+            ? codecFromMime
+            : typeof metadata?.payloadType === 'number'
+              ? (codecByPayloadType.get(metadata.payloadType) ??
+                (attachOptions.mediaKind === 'audio' ? 'opus' : 'unknown'))
+              : attachOptions.mediaKind === 'audio'
+                ? 'opus'
+                : 'unknown';
         const cipherContext = {
           roomCode: activeRoomCode,
           callId: activeCallId,
@@ -342,6 +377,7 @@ export function createMediaE2eeWorkerController(
               subtle,
             );
             frame.data = encrypted.buffer;
+            inputBytes.fill(0);
             controller.enqueue(frame);
           } catch {
             options.postMessage({

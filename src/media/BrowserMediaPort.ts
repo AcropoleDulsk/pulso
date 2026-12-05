@@ -11,6 +11,7 @@ import {
   type MediaStateSnapshot,
   type StartCallOptions,
 } from './MediaPort';
+import { normalizeMediaCodec, type MediaCodec } from './mediaE2eeFrame';
 import {
   deriveMediaKeyBundle,
   detectMediaE2eeCapability,
@@ -81,6 +82,38 @@ function stopStreamTracks(stream: MediaStream | null): void {
   for (const track of stream.getTracks()) {
     track.stop();
   }
+}
+
+function extractCodecMapFromSdp(sdp: string): Record<number, MediaCodec> {
+  const codecs: Record<number, MediaCodec> = {};
+  let currentKind: 'audio' | 'video' | undefined;
+  for (const rawLine of sdp.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('m=audio ')) {
+      currentKind = 'audio';
+      continue;
+    }
+    if (line.startsWith('m=video ')) {
+      currentKind = 'video';
+      continue;
+    }
+    if (line.startsWith('m=')) {
+      currentKind = undefined;
+      continue;
+    }
+    if (!currentKind || !line.startsWith('a=rtpmap:')) {
+      continue;
+    }
+    const match = /^a=rtpmap:(\d+)\s+([^/\s]+)/i.exec(line);
+    if (!match) continue;
+    const payloadType = Number.parseInt(match[1], 10);
+    if (!Number.isInteger(payloadType) || payloadType < 0 || payloadType > 127) continue;
+    const normalized = normalizeMediaCodec(match[2], currentKind);
+    if (normalized !== 'unknown') {
+      codecs[payloadType] = normalized;
+    }
+  }
+  return codecs;
 }
 
 /**
@@ -450,7 +483,11 @@ export class BrowserMediaPort implements MediaPort {
 
     stopStreamTracks(this.cameraStream);
     this.cameraStream = nextStream;
-    this.startAudioMeter(nextStream);
+    if (this.snapshot.phase === 'previewing') {
+      this.startAudioMeter(nextStream);
+    } else {
+      this.stopAudioMeter();
+    }
     this.updateSnapshot({
       localStream: this.snapshot.screenSharing ? this.screenStream : nextStream,
       selectedCameraId: cameraId,
@@ -729,6 +766,70 @@ export class BrowserMediaPort implements MediaPort {
     }
   }
 
+  private syncWorkerCodecMap(pc: RTCPeerConnection, sdp?: string): void {
+    if (!this.mediaWorker) return;
+    const codecs: Record<number, MediaCodec> = sdp ? extractCodecMapFromSdp(sdp) : {};
+
+    const collectFromEndpoints = (
+      endpoints: Array<{
+        track?: MediaStreamTrack | null;
+        getParameters?: () => RTCRtpParameters;
+      }>,
+    ) => {
+      for (const endpoint of endpoints) {
+        const params = typeof endpoint.getParameters === 'function' ? endpoint.getParameters() : null;
+        if (!params?.codecs) continue;
+        const kind =
+          endpoint.track?.kind === 'audio'
+            ? 'audio'
+            : endpoint.track?.kind === 'video'
+              ? 'video'
+              : undefined;
+        for (const codec of params.codecs) {
+          if (
+            typeof codec.payloadType !== 'number' ||
+            !Number.isInteger(codec.payloadType) ||
+            codec.payloadType < 0 ||
+            codec.payloadType > 127
+          ) {
+            continue;
+          }
+          const normalized = normalizeMediaCodec(codec.mimeType, kind);
+          if (normalized !== 'unknown') {
+            codecs[codec.payloadType] = normalized;
+          }
+        }
+      }
+    };
+
+    try {
+      collectFromEndpoints(
+        (pc.getSenders?.() ?? []) as Array<{
+          track?: MediaStreamTrack | null;
+          getParameters?: () => RTCRtpParameters;
+        }>,
+      );
+      collectFromEndpoints(
+        (pc.getReceivers?.() ?? []) as Array<{
+          track?: MediaStreamTrack | null;
+          getParameters?: () => RTCRtpParameters;
+        }>,
+      );
+    } catch {
+      // Non-fatal in mock or pre-negotiated peer connections
+    }
+
+    if (Object.keys(codecs).length === 0) return;
+    try {
+      this.mediaWorker.postMessage({
+        type: 'set_codec_map',
+        codecs,
+      } satisfies MediaWorkerInboundMessage);
+    } catch {
+      // Non-fatal
+    }
+  }
+
   private syncTrackedTransceivers(pc: RTCPeerConnection): void {
     const transceivers = pc.getTransceivers?.();
     if (!transceivers) return;
@@ -988,6 +1089,7 @@ export class BrowserMediaPort implements MediaPort {
 
     this.localDtlsFingerprints = new Set(extracted.fingerprints);
     this.attachDtlsTransportListeners(pc);
+    this.syncWorkerCodecMap(pc, effectiveSdp);
 
     if (this.signalSender) {
       await this.signalSender({
@@ -1006,6 +1108,7 @@ export class BrowserMediaPort implements MediaPort {
     description: RTCSessionDescriptionInit,
   ): Promise<void> {
     await pc.setRemoteDescription(description);
+    this.syncWorkerCodecMap(pc, description.sdp);
     if (this.pendingIceCandidates.length === 0) return;
     const queued = this.pendingIceCandidates.splice(0);
     for (const candidate of queued) {
@@ -1144,9 +1247,11 @@ export class BrowserMediaPort implements MediaPort {
         if (!sent) return false;
       }
 
+      this.stopAudioMeter();
       this.updateSnapshot({
         phase: 'active',
         localStream: this.cameraStream,
+        audioLevel: 0,
         micEnabled,
         cameraEnabled,
         screenSharing: false,

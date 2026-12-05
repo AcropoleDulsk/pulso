@@ -24,7 +24,10 @@ function makeValidSdp(label: string, fp: string): string {
     't=0 0',
     `a=fingerprint:sha-256 ${fp}`,
     'm=audio 9 UDP/TLS/RTP/SAVPF 111',
-    'm=video 9 UDP/TLS/RTP/SAVPF 96',
+    'a=rtpmap:111 opus/48000/2',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96 102',
+    'a=rtpmap:96 VP8/90000',
+    'a=rtpmap:102 H264/90000',
   ].join('\r\n');
 }
 
@@ -999,6 +1002,11 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
 
     const worker = env.createdWorkers[0];
     expect(worker.posted.some((m) => m.type === 'generate_key_frame')).toBe(true);
+    expect(
+      worker.posted.some(
+        (m) => m.type === 'set_codec_map' && m.codecs[111] === 'opus' && m.codecs[102] === 'h264',
+      ),
+    ).toBe(true);
 
     // Epoch change triggers key rotation (keyGeneration 1) in Worker
     port.setMediaE2eeContext(await createTestMediaE2eeContext(1));
@@ -1027,5 +1035,88 @@ describe('BrowserMediaPort graceful degradation & DTLS/SDP security', () => {
     expect(port.getSnapshot().dtlsVerified).toBe(false);
 
     port.dispose();
+  });
+
+  it('stops preview audio meter when entering active call so audioLevel polling does not re-render during calls', async () => {
+    const env = setupMediaE2eeEnvironment();
+    setupFakeUserMedia();
+
+    const analyserStub = {
+      fftSize: 256,
+      frequencyBinCount: 4,
+      getByteFrequencyData: vi.fn((arr: Uint8Array) => {
+        arr.fill(64);
+      }),
+    };
+    const audioCtxClose = vi.fn().mockResolvedValue(undefined);
+    const originalAudioContext = (window as unknown as { AudioContext?: unknown }).AudioContext;
+    (window as unknown as { AudioContext?: unknown }).AudioContext = function FakeAudioContext() {
+      return {
+        createMediaStreamSource: () => ({ connect: vi.fn() }),
+        createAnalyser: () => analyserStub,
+        close: audioCtxClose,
+      };
+    };
+
+    class MinimalPc {
+      onicecandidate: ((ev: RTCPeerConnectionIceEvent) => void) | null = null;
+      ontrack: ((ev: RTCTrackEvent) => void) | null = null;
+      oniceconnectionstatechange: (() => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      connectionState = 'new';
+      localDescription: RTCSessionDescriptionInit | null = null;
+      remoteDescription: RTCSessionDescriptionInit | null = null;
+      private readonly senders: Array<{ track: MediaStreamTrack; transform: unknown }> = [];
+      getSenders() {
+        return this.senders;
+      }
+      getReceivers() {
+        return [];
+      }
+      addTrack(track: MediaStreamTrack) {
+        const sender = { track, transform: null };
+        this.senders.push(sender);
+        return sender;
+      }
+      createOffer() {
+        return Promise.resolve({
+          type: 'offer',
+          sdp: makeValidSdp('offer', LOCAL_FP),
+        } as RTCSessionDescriptionInit);
+      }
+      setLocalDescription(desc: RTCSessionDescriptionInit) {
+        this.localDescription = desc;
+        return Promise.resolve();
+      }
+      close() {}
+    }
+    globalThis.RTCPeerConnection = MinimalPc as unknown as typeof RTCPeerConnection;
+
+    try {
+      const port = new BrowserMediaPort({ workerFactory: env.workerFactory });
+      port.setMediaE2eeContext(await createTestMediaE2eeContext());
+
+      expect(await port.startPreview()).toBe(true);
+      await vi.waitFor(() => {
+        expect(analyserStub.getByteFrequencyData).toHaveBeenCalled();
+      });
+
+      expect(await port.startCall({ localParticipantId: 'host-1' })).toBe(true);
+      expect(audioCtxClose).toHaveBeenCalled();
+      expect(port.getSnapshot().audioLevel).toBe(0);
+
+      const callsAfterStart = analyserStub.getByteFrequencyData.mock.calls.length;
+      await new Promise((r) => setTimeout(r, 420));
+      expect(analyserStub.getByteFrequencyData.mock.calls.length).toBe(callsAfterStart);
+
+      await port.endCall();
+      port.dispose();
+    } finally {
+      if (originalAudioContext === undefined) {
+        Reflect.deleteProperty(window, 'AudioContext');
+      } else {
+        (window as unknown as { AudioContext?: unknown }).AudioContext = originalAudioContext;
+      }
+    }
   });
 });

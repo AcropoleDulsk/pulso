@@ -18,13 +18,16 @@ async function createFakeMediaRootKey(seedByte = 0x7a): Promise<CryptoKey> {
 
 function makeEncodedFrame(
   bytes: number[],
-  options: { type?: 'key' | 'delta' | 'empty'; mimeType?: string } = {},
+  options: { type?: 'key' | 'delta' | 'empty'; mimeType?: string; payloadType?: number } = {},
 ): RtcEncodedFrameLike {
   const buf = new Uint8Array(bytes).buffer;
   return {
     data: buf,
     type: options.type ?? 'key',
-    getMetadata: () => (options.mimeType ? { mimeType: options.mimeType } : {}),
+    getMetadata: () => ({
+      ...(options.mimeType !== undefined ? { mimeType: options.mimeType } : {}),
+      ...(options.payloadType !== undefined ? { payloadType: options.payloadType } : {}),
+    }),
   };
 }
 
@@ -357,5 +360,72 @@ describe('mediaE2eeKeys & mediaE2eeWorkerCore', () => {
     await hostVideoPipe.close();
     await guestAudioPipe.close();
     await guestVideoPipe.close();
+  });
+
+  it('resolves video/audio codec via set_codec_map payloadType when frame.getMetadata().mimeType is absent (Safari/Firefox)', async () => {
+    const hostWorker = createMediaE2eeWorkerController({ postMessage: () => {} });
+    const guestWorker = createMediaE2eeWorkerController({ postMessage: () => {} });
+
+    const rootKey = await createFakeMediaRootKey(0xab);
+    const hostBundle = await deriveMediaKeyBundle({
+      mediaRootKey: rootKey,
+      roomCode: 'X9K2-P7M4',
+      callId: 'call-safari-pt',
+      localRole: 'host',
+      keyGeneration: 0,
+    });
+    const guestBundle = await deriveMediaKeyBundle({
+      mediaRootKey: rootKey,
+      roomCode: 'X9K2-P7M4',
+      callId: 'call-safari-pt',
+      localRole: 'guest',
+      keyGeneration: 0,
+    });
+
+    await hostWorker.handleMessage({ type: 'set_keys', requestId: 'k0', bundle: hostBundle });
+    await guestWorker.handleMessage({ type: 'set_keys', requestId: 'k0', bundle: guestBundle });
+    await hostWorker.handleMessage({
+      type: 'set_codec_map',
+      codecs: { 102: 'h264', 111: 'opus' },
+    });
+    await guestWorker.handleMessage({
+      type: 'set_codec_map',
+      codecs: { 102: 'h264', 111: 'opus' },
+    });
+
+    const hostVideoPipe = createTransformPipe(hostWorker, {
+      direction: 'encrypt',
+      mediaKind: 'video',
+    });
+    const guestVideoPipe = createTransformPipe(guestWorker, {
+      direction: 'decrypt',
+      mediaKind: 'video',
+    });
+
+    // Frame only provides payloadType=102 without mimeType
+    const rawH264 = [
+      0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x11, 0x22, 0x33, 0x44, 0x55,
+    ];
+    hostVideoPipe.push(makeEncodedFrame(rawH264, { type: 'key', payloadType: 102 }));
+
+    await vi.waitFor(() => {
+      expect(hostVideoPipe.outputFrames).toHaveLength(1);
+    });
+    const encrypted = new Uint8Array(hostVideoPipe.outputFrames[0].data);
+    // H.264 start code + NALU header + 2B slice header preserved intact
+    expect(Array.from(encrypted.subarray(0, 7))).toEqual(rawH264.slice(0, 7));
+
+    guestVideoPipe.push(
+      makeEncodedFrame(Array.from(encrypted), { type: 'key', payloadType: 102 }),
+    );
+    await vi.waitFor(() => {
+      expect(guestVideoPipe.outputFrames).toHaveLength(1);
+    });
+    expect(new Uint8Array(guestVideoPipe.outputFrames[0].data)).toEqual(new Uint8Array(rawH264));
+
+    await hostVideoPipe.close();
+    await guestVideoPipe.close();
+    await hostWorker.handleMessage({ type: 'destroy' });
+    await guestWorker.handleMessage({ type: 'destroy' });
   });
 });
