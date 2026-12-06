@@ -32,6 +32,36 @@
     0 1px 2px rgb(16 17 38 / 0.04),
     0 8px 24px -8px rgb(16 17 38 / 0.08),
     0 32px 64px -24px rgb(49 32 140 / 0.14);
+
+  /* Design tokens — Pulso Room Chat (Anti-Slop, DESIGN.md Section 3) */
+  --bg-app-shell: #FFFFFF;
+  --bg-chat-canvas: #EFEAE2;
+  --bg-header: #FFFFFF;
+  --bg-composer-bar: #FFFFFF;
+  --bg-input: #FFFFFF;
+
+  --bubble-incoming: #FFFFFF;
+  --bubble-outgoing: #D9FDD3;
+  --bubble-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.13);
+
+  --quote-bg-incoming: rgba(0, 0, 0, 0.04);
+  --quote-bg-outgoing: rgba(0, 0, 0, 0.05);
+
+  --text-primary: #111B21;
+  --text-secondary: #667781;
+  --text-meta: #667781;
+
+  --border-subtle: rgba(11, 20, 26, 0.08);
+
+  --accent-read: #53BDEB;
+  --accent-delivered: #667781;
+  --accent-primary: #00A884;
+
+  --sender-1: #027EB5;
+  --sender-2: #D85B2A;
+  --sender-3: #8E44AD;
+  --sender-4: #1F8A70;
+  --sender-5: #C0392B;
 }
 
 .dark {
@@ -55,6 +85,26 @@
     0 1px 0 rgb(255 255 255 / 0.05) inset,
     0 1px 2px rgb(0 0 0 / 0.3),
     0 24px 64px -24px rgb(0 0 0 / 0.6);
+
+  /* Design tokens — Pulso Room Chat Dark (DESIGN.md Section 3) */
+  --bg-app-shell: #111B21;
+  --bg-chat-canvas: #0B141A;
+  --bg-header: #202C33;
+  --bg-composer-bar: #202C33;
+  --bg-input: #2A3942;
+
+  --bubble-incoming: #202C33;
+  --bubble-outgoing: #005C4B;
+  --bubble-shadow: 0 1px 0.5px rgba(0, 0, 0, 0.25);
+
+  --quote-bg-incoming: rgba(0, 0, 0, 0.2);
+  --quote-bg-outgoing: rgba(0, 0, 0, 0.2);
+
+  --text-primary: #E9EDEF;
+  --text-secondary: #8696A0;
+  --text-meta: rgba(233, 237, 239, 0.6);
+
+  --border-subtle: rgba(134, 150, 160, 0.15);
 }
 
 @theme inline {
@@ -70,6 +120,31 @@
   --color-accent-strong: var(--accent-strong);
   --color-accent-soft: var(--accent-soft);
   --color-accent-ink: var(--accent-ink);
+
+  /* Room Chat anti-slop utility mappings */
+  --color-app-shell: var(--bg-app-shell);
+  --color-chat-canvas: var(--bg-chat-canvas);
+  --color-header: var(--bg-header);
+  --color-composer-bar: var(--bg-composer-bar);
+  --color-input: var(--bg-input);
+  --color-bubble-incoming: var(--bubble-incoming);
+  --color-bubble-outgoing: var(--bubble-outgoing);
+  --color-quote-incoming: var(--quote-bg-incoming);
+  --color-quote-outgoing: var(--quote-bg-outgoing);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-meta: var(--text-meta);
+  --color-border-subtle: var(--border-subtle);
+  --color-accent-read: var(--accent-read);
+  --color-accent-delivered: var(--accent-delivered);
+  --color-accent-primary: var(--accent-primary);
+  --color-sender-1: var(--sender-1);
+  --color-sender-2: var(--sender-2);
+  --color-sender-3: var(--sender-3);
+  --color-sender-4: var(--sender-4);
+  --color-sender-5: var(--sender-5);
+  --shadow-bubble: var(--bubble-shadow);
+  --font-room-system: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
 @theme {
@@ -111,6 +186,26 @@
   /* One focus system: outline only (rings in markup are redundant). */
   :where(button, a, select, input, textarea, [role="switch"], [role="menuitem"], [role="menuitemradio"]):focus-visible {
     outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .room-font-native {
+    font-family: var(--font-room-system);
+    font-feature-settings: normal;
+  }
+
+  .font-cjk .room-font-native,
+  [data-locale="zh-CN"] .room-font-native {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
+  }
+
+  .room-font-native .font-mono-tabular {
+    font-family: inherit;
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+
+  .room-font-native :where(button, a, select, input, textarea, [role="switch"], [role="menuitem"], [role="menuitemradio"]):focus-visible {
+    outline: 2px solid var(--accent-primary);
     outline-offset: 2px;
   }
 
