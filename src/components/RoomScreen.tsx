@@ -631,7 +631,7 @@ export function RoomScreen({
 
       {mobileSidebarOpen && (
         <div
-          className="pulso-print-hide fixed inset-0 z-40 flex md:hidden bg-black/55"
+          className="pulso-print-hide fixed inset-0 z-40 flex md:hidden bg-overlay-backdrop"
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               setMobileSidebarOpen(false);
@@ -643,7 +643,7 @@ export function RoomScreen({
             role="dialog"
             aria-modal="true"
             aria-label={t.room.sidebarAriaLabel}
-            className="w-72 max-w-[85vw] h-full flex flex-col justify-between bg-[#111B21] text-[#E9EDEF] border-r border-white/10 p-5 overflow-y-auto select-none"
+            className="w-72 max-w-[85vw] h-full flex flex-col justify-between bg-app-shell text-text-primary border-r border-border-subtle overflow-y-auto select-none"
             onClick={(event) => event.stopPropagation()}
           >
             <RoomSidebarContent

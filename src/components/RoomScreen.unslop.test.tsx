@@ -191,12 +191,12 @@ describe('Ticket 01: Room anti-slop tokens, typography and base surfaces', () =>
     const drawerDialog = await host.findByRole('dialog', { name: /barra lateral da sala/i });
     expect(drawerDialog).toHaveAttribute('id', 'mobile-room-sidebar');
     expect(drawerDialog.className).not.toContain('shadow-2xl');
-    expect(drawerDialog.className).toContain('bg-[#111B21]');
-    expect(drawerDialog.className).toContain('text-[#E9EDEF]');
-    expect(drawerDialog.className).toContain('border-white/10');
+    expect(drawerDialog.className).toContain('bg-app-shell');
+    expect(drawerDialog.className).toContain('text-text-primary');
+    expect(drawerDialog.className).toContain('border-border-subtle');
 
     const backdrop = drawerDialog.parentElement!;
-    expect(backdrop.className).toContain('bg-black/55');
+    expect(backdrop.className).toContain('bg-overlay-backdrop');
     expect(backdrop.className).not.toContain('backdrop-blur');
   });
 
