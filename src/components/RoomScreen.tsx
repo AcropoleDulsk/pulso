@@ -219,6 +219,11 @@ export function RoomScreen({
     setSettingsOpen(true);
   };
 
+  const bannerBaseClass = 'mx-4 sm:mx-5 rounded-[8px] border px-4 text-xs';
+  const amberBannerSurfaceClass =
+    'border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] text-amber-900 dark:text-amber-200';
+  const amberBannerClass = `${bannerBaseClass} flex items-center justify-between gap-3 py-2.5 font-medium ${amberBannerSurfaceClass}`;
+
   const messageSection = (
     <>
       <ScreenShield
@@ -314,7 +319,7 @@ export function RoomScreen({
             role="status"
             aria-live="polite"
             data-sas-pending-banner="true"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center justify-between gap-3 rounded-[8px] border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] px-4 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+            className={`pulso-print-hide mt-2.5 ${amberBannerClass}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
@@ -338,7 +343,7 @@ export function RoomScreen({
           <div
             role="note"
             data-tunnel-transparency-notice="true"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-start gap-2 rounded-[8px] border border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-[#132533] px-4 py-2 text-xs text-sky-950 dark:text-sky-100"
+            className={`pulso-print-hide mt-2.5 flex items-start gap-2 py-2 border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-[#132533] text-sky-950 dark:text-sky-100 ${bannerBaseClass}`}
           >
             <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-600 dark:text-sky-300" aria-hidden="true" />
             <span>{t.tunnel.transparencyNotice(tunnelProviderLabel)}</span>
@@ -351,7 +356,7 @@ export function RoomScreen({
             aria-label={turnBadgeLabel}
             data-turn-transparency-notice="true"
             data-turn-provider={turnProviderLabel ? turnProvider : undefined}
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-start gap-2 rounded-[8px] border border-amber-200 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] px-4 py-2 text-xs text-amber-950 dark:text-amber-100"
+            className={`pulso-print-hide mt-2.5 flex items-start gap-2 py-2 border-amber-200 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] text-amber-950 dark:text-amber-100 ${bannerBaseClass}`}
           >
             <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-300" aria-hidden="true" />
             <span>{turnNoticeLabel}</span>
@@ -363,7 +368,7 @@ export function RoomScreen({
             role="status"
             aria-live="polite"
             data-connection-status-banner="reconnecting"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center gap-2 rounded-[8px] border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] px-4 py-2 text-xs font-medium text-amber-900 dark:text-amber-200"
+            className={`pulso-print-hide mt-2.5 flex items-center gap-2 py-2 font-medium ${bannerBaseClass} ${amberBannerSurfaceClass}`}
           >
             <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
             <span>{t.room.reconnectingBanner}</span>
@@ -373,7 +378,7 @@ export function RoomScreen({
         {roomErrorCode && (
           <div
             role="alert"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center justify-between gap-3 rounded-[8px] border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-[#2E1619] px-4 py-2.5 text-xs font-medium text-red-800 dark:text-red-200"
+            className={`pulso-print-hide mt-2.5 flex items-center justify-between gap-3 py-2.5 font-medium border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-[#2E1619] text-red-800 dark:text-red-200 ${bannerBaseClass}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
@@ -397,7 +402,7 @@ export function RoomScreen({
             role={inactivityAlertLevel === 'critical' ? 'alert' : 'status'}
             aria-live={inactivityAlertLevel === 'critical' ? 'assertive' : 'polite'}
             data-inactivity-banner={inactivityAlertLevel}
-            className={`pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center justify-between gap-3 rounded-[8px] border px-4 py-2.5 text-xs font-medium transition-colors ${
+            className={`pulso-print-hide mt-2.5 flex items-center justify-between gap-3 py-2.5 font-medium transition-colors ${bannerBaseClass} ${
               inactivityAlertLevel === 'critical'
                 ? 'border-[#EF4444] bg-red-50 dark:bg-[#2E1619] text-red-800 dark:text-red-200'
                 : 'border-[#F59E0B] bg-amber-50 dark:bg-[#2A2215] text-amber-900 dark:text-amber-200'
@@ -450,7 +455,7 @@ export function RoomScreen({
             role="alert"
             data-media-error={videoCall.error}
             data-nat-no-turn={isNatBlockedWithoutTurn ? 'true' : undefined}
-            className="mx-4 sm:mx-5 mt-3 flex items-center justify-between gap-3 rounded-[8px] border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] px-4 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+            className={`mt-3 ${amberBannerClass}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />

@@ -94,7 +94,8 @@ describe('RoomHeader anti-slop compact layout', () => {
     expect(subtitleRow?.className).toContain('leading-[1.2]');
     expect(subtitleRow?.className).toContain('text-text-secondary');
     expect(subtitleRow?.className).toContain('whitespace-nowrap');
-    expect(subtitleRow?.className).toContain('overflow-hidden');
+    expect(subtitleRow?.className).toContain('overflow-x-auto');
+    expect(subtitleRow?.className).not.toContain('overflow-hidden');
     expect(subtitleRow?.className).not.toContain('flex-wrap');
     expect(subtitleRow?.innerHTML).not.toContain('indigo-');
     expect(subtitleRow?.innerHTML).not.toContain('purple-');
@@ -174,6 +175,8 @@ describe('RoomHeader anti-slop compact layout', () => {
     );
     const e2eeSvg = e2eeBtn.querySelector('svg');
     expect(e2eeSvg?.getAttribute('class')).toContain('h-5 w-5');
+    expect(e2eeSvg?.getAttribute('class')).toContain('text-text-primary');
+    expect(e2eeSvg?.getAttribute('class')).not.toContain('text-accent-primary');
     expect(e2eeSvg?.getAttribute('stroke-width')).toBe('1.75');
 
     // Media E2EE indicator preserves data-media-e2ee-state + sr-only label without card border/bg
@@ -188,6 +191,8 @@ describe('RoomHeader anti-slop compact layout', () => {
     );
     const mediaSvg = mediaBadge.querySelector('svg');
     expect(mediaSvg?.getAttribute('class')).toContain('h-5 w-5');
+    expect(mediaSvg?.getAttribute('class')).toContain('text-text-primary');
+    expect(mediaSvg?.getAttribute('class')).not.toContain('text-accent-primary');
     expect(mediaSvg?.getAttribute('stroke-width')).toBe('1.75');
 
     // Copy link button has sr-only label and borderless circular monochrome classes
@@ -253,6 +258,10 @@ describe('RoomHeader anti-slop compact layout', () => {
     expect(blockedVideoBtn).toHaveAttribute('aria-describedby', 'tor-video-blocked-notice');
     expect(blockedVideoBtn.className).toContain('opacity-45');
     expect(blockedVideoBtn.className).toContain('cursor-not-allowed');
+
+    const pendingE2eeSvg = updatedHeader.querySelector('[data-e2ee-state="awaiting_sas"] svg');
+    expect(pendingE2eeSvg?.getAttribute('class')).toContain('text-text-secondary');
+    expect(pendingE2eeSvg?.getAttribute('class')).not.toContain('text-amber-');
   });
 
   it('renders solid options ⋯ menu with border-border-subtle, shadow-bubble, rounded-[8px], and zero shadow-xl or #5B3DF5', async () => {
@@ -290,6 +299,8 @@ describe('RoomHeader anti-slop compact layout', () => {
 
     const sasItem = within(menu).getByRole('menuitem', { name: /verificar código sas/i });
     expect(sasItem.className).toContain('text-text-primary');
+    expect(sasItem.querySelector('svg')?.getAttribute('class')).toContain('text-text-secondary');
+    expect(sasItem.querySelector('svg')?.getAttribute('class')).not.toContain('text-accent-primary');
 
     const checkedLocale = within(menu).getByRole('menuitemradio', { name: /português/i });
     expect(checkedLocale).toHaveAttribute('aria-checked', 'true');

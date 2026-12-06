@@ -293,7 +293,6 @@ export function MessageList({
                   <div className="w-7 shrink-0" aria-hidden="true" />
                 ))}
               <div
-                onContextMenu={(event) => event.preventDefault()}
                 className={`max-w-[82%] md:max-w-[65%] pt-[6px] pr-[8px] pb-[8px] pl-[9px] rounded-[8px] ${
                   isClusterStart ? (isOwn ? 'rounded-tr-none' : 'rounded-tl-none') : ''
                 } ${isOwn ? 'bg-bubble-outgoing' : 'bg-bubble-incoming'} text-text-primary shadow-bubble select-none`}
@@ -307,7 +306,6 @@ export function MessageList({
                   </div>
                 )}
                 <div
-                  onContextMenu={(event) => event.preventDefault()}
                   className="select-none flow-root text-[14.2px] font-normal leading-[1.35] text-text-primary whitespace-pre-wrap break-words"
                 >
                   <span onContextMenu={(event) => event.preventDefault()} className="select-none">

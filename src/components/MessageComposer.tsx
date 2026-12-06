@@ -46,6 +46,13 @@ export function MessageComposer({
     setAttachmentNoticeOpen(false);
   }, [disabled]);
 
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = el.scrollHeight > 0 ? `${Math.min(el.scrollHeight, 120)}px` : '';
+  }, [draft]);
+
   const submitCurrentDraft = async () => {
     const trimmed = draft.trim();
     if (disabled || !trimmed || sending) return;

@@ -313,11 +313,11 @@ describe('Ticket 01: Room anti-slop tokens, typography and base surfaces', () =>
     const blurredWrapper = hostView.container.querySelector('[aria-hidden="true"].blur-md');
     expect(blurredWrapper).not.toBeNull();
 
-    // Icon badge removes purple slop and uses #00A884 accent
+    // Icon badge removes purple slop and uses accent-primary token surface
     const iconBadge = curtain?.querySelector('span[aria-hidden="true"]');
     expect(iconBadge).not.toBeNull();
-    expect(iconBadge?.className).toContain('bg-[#00A884]/15');
-    expect(iconBadge?.className).toContain('border-[#00A884]/35');
+    expect(iconBadge?.className).toContain('bg-accent-primary/15');
+    expect(iconBadge?.className).toContain('border-accent-primary/35');
     expect(iconBadge?.className).toContain('text-[#E9EDEF]');
     expect(iconBadge?.className).not.toContain('#5B3DF5');
     expect(iconBadge?.className).not.toContain('text-indigo-200');

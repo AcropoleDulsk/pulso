@@ -68,7 +68,7 @@ export function ScreenShield({ enabled, overlay, children }: ScreenShieldProps) 
         >
           <span
             aria-hidden="true"
-            className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#00A884]/15 border border-[#00A884]/35 text-[#E9EDEF]"
+            className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-primary/15 border border-accent-primary/35 text-[#E9EDEF]"
           >
             <EyeOff className="h-6 w-6" />
           </span>

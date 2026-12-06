@@ -110,31 +110,31 @@ export function RoomHeader({
     mediaBadgeState === 'verified'
       ? {
           label: t.videoCall.mediaE2eeVerifiedBadge,
-          iconClass: 'text-accent-primary',
+          iconClass: 'text-text-primary',
           isVerified: true,
         }
       : mediaBadgeState === 'verifying'
         ? {
             label: t.videoCall.mediaE2eeVerifyingBadge,
-            iconClass: 'text-amber-600 dark:text-amber-400',
+            iconClass: 'text-text-secondary',
             isVerified: false,
           }
         : {
             label: t.videoCall.mediaE2eeBlockedBadge,
-            iconClass: 'text-red-600 dark:text-red-400',
+            iconClass: 'text-text-secondary',
             isVerified: false,
           };
 
   const e2eeBadge = isSasVerified
     ? {
         label: t.e2ee.verifiedBadge,
-        iconClass: 'text-accent-primary',
+        iconClass: 'text-text-primary',
         isPending: false,
       }
     : resolvedE2eeState === 'awaiting_sas'
       ? {
           label: t.e2ee.pendingBadge,
-          iconClass: 'text-amber-600 dark:text-amber-400',
+          iconClass: 'text-text-secondary',
           isPending: true,
         }
       : {
@@ -149,13 +149,16 @@ export function RoomHeader({
   const isDark = theme === 'dark';
   const themeAriaLabel = isDark ? t.theme.switchToLight : t.theme.switchToDark;
   const roomMonogram = roomCode.replace(/[^A-Z0-9]/gi, '').slice(0, 2).toUpperCase() || 'PU';
+  const subtlePillClass = 'border-border-subtle bg-black/[0.04] dark:bg-white/[0.06]';
+  const pillBaseClass =
+    'shrink-0 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium leading-none';
   const countdown = formatInactivityDisplay(inactivityRemainingMs, t);
   const countdownBadgeClass =
     inactivityAlertLevel === 'critical'
       ? 'bg-red-500/10 text-red-700 dark:text-red-300 border-red-500/40 font-semibold'
       : inactivityAlertLevel === 'warning'
         ? 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/40 font-semibold'
-        : 'bg-black/[0.04] dark:bg-white/[0.06] text-text-secondary border-border-subtle';
+        : `${subtlePillClass} text-text-secondary`;
   const onlineCount = participants.filter((p) => p.online).length;
   const peerPresent = onlineCount >= 2;
   const isConnecting = connectionStatus === 'connecting';
@@ -198,7 +201,8 @@ export function RoomHeader({
           };
 
   const iconButtonBaseClass =
-    'h-9 w-9 rounded-full items-center justify-center text-text-secondary hover:text-text-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer';
+    'rounded-full items-center justify-center text-text-secondary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer';
+  const standardIconButtonClass = `h-9 w-9 hover:text-text-primary ${iconButtonBaseClass}`;
   const menuItemClass =
     'w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-text-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer text-left';
 
@@ -215,7 +219,7 @@ export function RoomHeader({
             aria-label={t.room.openSidebar}
             aria-expanded={mobileSidebarOpen}
             aria-controls="mobile-room-sidebar"
-            className="md:hidden inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-text-secondary hover:text-text-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+            className={`md:hidden inline-flex h-10 w-10 shrink-0 hover:text-text-primary ${iconButtonBaseClass}`}
           >
             <Menu className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
           </button>
@@ -230,7 +234,7 @@ export function RoomHeader({
           <h1 className="font-mono-tabular text-[16px] font-medium leading-[1.25] text-text-primary truncate">
             {roomCode}
           </h1>
-          <div className="flex items-center gap-1.5 text-[13px] font-normal leading-[1.2] text-text-secondary min-w-0 whitespace-nowrap overflow-hidden">
+          <div className="flex items-center gap-1.5 text-[13px] font-normal leading-[1.2] text-text-secondary min-w-0 whitespace-nowrap overflow-x-auto">
             <span className="inline-flex items-center gap-1.5 min-w-0">
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${statusBadge.dotClass}`}
@@ -240,13 +244,13 @@ export function RoomHeader({
             </span>
             <span
               data-connection-status={statusBadge.key}
-              className={`shrink-0 inline-flex items-center rounded-full border px-1.5 py-0.5 text-[11px] font-medium leading-none ${statusBadge.pillClass}`}
+              className={`${pillBaseClass} ${statusBadge.pillClass}`}
             >
               {statusBadge.label}
             </span>
             <span
               data-inactivity-level={inactivityAlertLevel}
-              className={`shrink-0 inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium font-mono-tabular leading-none transition-colors ${countdownBadgeClass}`}
+              className={`${pillBaseClass} font-mono-tabular transition-colors ${countdownBadgeClass}`}
             >
               <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
               <span>{countdown.label}</span>
@@ -254,7 +258,7 @@ export function RoomHeader({
             {isTorMode && (
               <span
                 data-room-mode="tor"
-                className="shrink-0 inline-flex items-center gap-1 rounded-full border border-border-subtle bg-black/[0.04] dark:bg-white/[0.06] px-1.5 py-0.5 text-[11px] font-medium leading-none text-text-primary"
+                className={`${pillBaseClass} ${subtlePillClass} text-text-primary`}
               >
                 <Lock className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>{t.torMode.badge}</span>
@@ -264,7 +268,7 @@ export function RoomHeader({
               <span
                 data-tunnel-active="true"
                 data-tunnel-provider={tunnelProvider ?? 'cloudflare'}
-                className="shrink-0 inline-flex items-center gap-1 rounded-full border border-border-subtle bg-black/[0.04] dark:bg-white/[0.06] px-1.5 py-0.5 text-[11px] font-medium leading-none text-text-primary"
+                className={`${pillBaseClass} ${subtlePillClass} text-text-primary`}
               >
                 <Globe className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>{t.tunnel.badge(tunnelProvider === 'cloudflare' || !tunnelProvider ? 'Cloudflare' : tunnelProvider)}</span>
@@ -275,7 +279,7 @@ export function RoomHeader({
                 data-turn-active="true"
                 data-turn-provider={turnProviderLabel ? turnProvider : undefined}
                 title={turnNoticeLabel}
-                className="shrink-0 inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-amber-800 dark:text-amber-300"
+                className={`${pillBaseClass} border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300`}
               >
                 <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
                 <span>{turnBadgeLabel}</span>
@@ -285,7 +289,7 @@ export function RoomHeader({
         </div>
       </div>
 
-      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+      <div className="flex items-center gap-1 sm:gap-2 md:gap-3 shrink-0">
         {(isTorMode || onStartVideoCall) && (
           <button
             type="button"
@@ -328,7 +332,7 @@ export function RoomHeader({
           data-e2ee-state={resolvedE2eeState}
           aria-label={e2eeBadge.label}
           title={t.e2ee.verifyAction}
-          className={`hidden sm:inline-flex ${iconButtonBaseClass}`}
+          className={`hidden sm:inline-flex ${standardIconButtonClass}`}
         >
           {e2eeBadge.isPending ? (
             <ShieldAlert className={`h-5 w-5 ${e2eeBadge.iconClass}`} strokeWidth={1.75} aria-hidden="true" />
@@ -360,7 +364,7 @@ export function RoomHeader({
             onClick={onCopyLink}
             aria-label={copiedLink ? t.room.linkCopied : t.room.copyLink}
             title={copiedLink ? t.room.linkCopied : t.room.copyLink}
-            className={`hidden sm:inline-flex ${iconButtonBaseClass}`}
+            className={`hidden sm:inline-flex ${standardIconButtonClass}`}
           >
             {copiedLink ? (
               <Check className="h-5 w-5 text-accent-primary" strokeWidth={1.75} aria-hidden="true" />
@@ -377,7 +381,7 @@ export function RoomHeader({
           aria-label={themeAriaLabel}
           aria-pressed={isDark}
           title={themeAriaLabel}
-          className={`hidden sm:inline-flex ${iconButtonBaseClass}`}
+          className={`hidden sm:inline-flex ${standardIconButtonClass}`}
         >
           {isDark ? (
             <Sun className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
@@ -393,7 +397,7 @@ export function RoomHeader({
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((prev) => !prev)}
-            className={`inline-flex ${iconButtonBaseClass}`}
+            className={`inline-flex ${standardIconButtonClass}`}
           >
             <MoreVertical className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
           </button>
@@ -413,7 +417,7 @@ export function RoomHeader({
                 }}
                 className={menuItemClass}
               >
-                <ShieldCheck className="h-4 w-4 text-accent-primary shrink-0" strokeWidth={1.75} aria-hidden="true" />
+                <ShieldCheck className="h-4 w-4 text-text-secondary shrink-0" strokeWidth={1.75} aria-hidden="true" />
                 <span>{t.e2ee.verifyAction}</span>
               </button>
 
@@ -517,7 +521,7 @@ export function RoomHeader({
           onClick={onLeaveRoom}
           aria-label={t.room.leaveRoom}
           title={t.room.leaveRoom}
-          className="hidden sm:inline-flex h-9 w-9 rounded-full items-center justify-center text-text-secondary hover:text-red-600 dark:hover:text-red-400 hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+          className={`hidden sm:inline-flex h-9 w-9 hover:text-red-600 dark:hover:text-red-400 ${iconButtonBaseClass}`}
         >
           <LogOut className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
         </button>

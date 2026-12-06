@@ -202,4 +202,28 @@ describe('MessageComposer (Ticket 04 anti-slop)', () => {
     expect(screen.getByRole('button', { name: /enviar mensagem efêmera/i })).toBeDisabled();
     expect(screen.queryByRole('dialog', { name: /inserir emoji/i })).not.toBeInTheDocument();
   });
+
+  it('auto-expands textarea inline height up to 120px as scrollHeight grows and caps at 120px', async () => {
+    const user = userEvent.setup();
+    renderComposer();
+
+    const textarea = screen.getByLabelText(/^mensagem efêmera$/i) as HTMLTextAreaElement;
+    let mockScrollHeight = 0;
+    Object.defineProperty(textarea, 'scrollHeight', {
+      configurable: true,
+      get: () => mockScrollHeight,
+    });
+
+    mockScrollHeight = 64;
+    await user.type(textarea, 'Linha 1');
+    expect(textarea.style.height).toBe('64px');
+
+    mockScrollHeight = 180;
+    await user.type(textarea, '{Shift>}{Enter}{/Shift}Linha 2');
+    expect(textarea.style.height).toBe('120px');
+
+    mockScrollHeight = 36;
+    await user.clear(textarea);
+    expect(textarea.style.height).toBe('36px');
+  });
 });
