@@ -158,7 +158,14 @@ export function resolveDefaultStaticDir(options: ResolveStaticDirOptions = {}): 
   if (currentDir) {
     // If running from compiled server inside dist/server/
     const parentDir = resolve(currentDir, '..');
-    if (existsSync(resolve(parentDir, 'index.html')) && existsSync(resolve(parentDir, 'assets'))) {
+    const looksLikeSourceCheckout =
+      existsSync(resolve(parentDir, 'package.json')) ||
+      existsSync(resolve(parentDir, 'src'));
+    if (
+      !looksLikeSourceCheckout &&
+      existsSync(resolve(parentDir, 'index.html')) &&
+      existsSync(resolve(parentDir, 'assets'))
+    ) {
       return parentDir;
     }
   }
