@@ -182,7 +182,7 @@ describe('PULSO i18n and Dark Theme integration', () => {
     }
   });
 
-  it('toggles dark theme inside RoomScreen via header controls and ⋯ menu with expected Panel 4 surface classes', async () => {
+  it('toggles dark theme inside RoomScreen via header controls and ⋯ menu with expected anti-slop surface classes', async () => {
     const user = userEvent.setup();
     const hub = new InMemoryTransportHub();
 
@@ -220,9 +220,21 @@ describe('PULSO i18n and Dark Theme integration', () => {
       expect(host.getByText('Mensagem recebida')).toBeInTheDocument();
     });
 
-    // Verify light bubble classes
-    expect(host.getByText('Minha mensagem').className).toContain('bg-[#EEF0FF]');
-    expect(host.getByText('Mensagem recebida').className).toContain('bg-[#F1F3F8]');
+    // Verify semantic anti-slop canvas and bubble contracts
+    const ownMsgText = host.getByText('Minha mensagem');
+    const peerMsgText = host.getByText('Mensagem recebida');
+    const ownArticle = ownMsgText.closest('article')!;
+    const peerArticle = peerMsgText.closest('article')!;
+    const ownBubble = ownMsgText.closest('div[class*="bg-bubble-"]')!;
+    const peerBubble = peerMsgText.closest('div[class*="bg-bubble-"]')!;
+    const log = host.getByRole('log');
+
+    expect(ownArticle).toHaveAttribute('data-message-direction', 'outgoing');
+    expect(peerArticle).toHaveAttribute('data-message-direction', 'incoming');
+    expect(ownBubble?.className).toContain('bg-bubble-outgoing');
+    expect(peerBubble?.className).toContain('bg-bubble-incoming');
+    expect(log.className).toContain('bg-chat-canvas');
+    expect(log.className).not.toContain('dark:bg-[#1A1C2A]');
 
     // Toggle dark theme from RoomHeader top control
     await user.click(host.getByRole('button', { name: /alternar para tema escuro/i }));
@@ -230,10 +242,13 @@ describe('PULSO i18n and Dark Theme integration', () => {
     expect(hostView.container.firstElementChild?.classList.contains('dark')).toBe(true);
     expect(document.documentElement.classList.contains('dark')).toBe(true);
 
-    // Verify dark surface & Panel 4 bubble classes are present
-    expect(host.getByText('Minha mensagem').className).toContain('dark:bg-[#2D2856]');
-    expect(host.getByText('Mensagem recebida').className).toContain('dark:bg-[#232638]');
-    expect(host.getByRole('log').className).toContain('dark:bg-[#1A1C2A]');
+    // Semantic token classes remain active in dark mode without legacy hex classes
+    expect(ownBubble?.className).toContain('bg-bubble-outgoing');
+    expect(ownBubble?.className).not.toContain('dark:bg-[#2D2856]');
+    expect(peerBubble?.className).toContain('bg-bubble-incoming');
+    expect(peerBubble?.className).not.toContain('dark:bg-[#232638]');
+    expect(log.className).toContain('bg-chat-canvas');
+    expect(log.className).not.toContain('dark:bg-[#1A1C2A]');
 
     // Toggle back to light theme from ⋯ menu
     await user.click(host.getByRole('button', { name: /mais opções da sala/i }));

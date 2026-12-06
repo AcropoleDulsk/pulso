@@ -198,7 +198,7 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
     });
   });
 
-  it('handles smart auto-scroll, floating #5B3DF5 scroll-to-latest pill, and message entrance animation', async () => {
+  it('handles smart auto-scroll, circular scroll-to-latest button, and message entrance animation', async () => {
     const user = userEvent.setup();
     const hub = new InMemoryTransportHub();
 
@@ -241,11 +241,23 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
     expect(countHostScrollCalls()).toBeGreaterThan(0);
     expect(host.queryByRole('button', { name: /ir para a última mensagem efêmera/i })).not.toBeInTheDocument();
 
-    // Verify entrance animation and visual distinction between own and peer messages
+    // Verify entrance animation, semantic canvas, and direction/bubble contracts
+    expect(hostLog.className).toContain('bg-chat-canvas');
+    expect(hostLog.className).not.toContain('space-y-4');
+
     const articles = within(hostLog).getAllByRole('article');
     expect(articles[0].className).toContain('animate-message-in');
-    expect(host.getByText('Primeira mensagem').className).toContain('bg-[#EEF0FF]');
-    expect(host.getByText('Segunda mensagem').className).toContain('bg-[#F1F3F8]');
+    expect(articles[0]).toHaveAttribute('data-message-direction', 'outgoing');
+    expect(articles[0]).toHaveAttribute('data-cluster-start', 'true');
+    expect(articles[1]).toHaveAttribute('data-message-direction', 'incoming');
+    expect(articles[1]).toHaveAttribute('data-cluster-start', 'true');
+
+    const ownBubble = host.getByText('Primeira mensagem').closest('div[class*="bg-bubble-"]')!;
+    const peerBubble = host.getByText('Segunda mensagem').closest('div[class*="bg-bubble-"]')!;
+    expect(ownBubble.className).toContain('bg-bubble-outgoing');
+    expect(peerBubble.className).toContain('bg-bubble-incoming');
+    expect(ownBubble.querySelector('time')).not.toBeNull();
+    expect(ownBubble.querySelector('time')?.className).toContain('float-right');
 
     // Simulate Host scrolling up to read older messages
     Object.defineProperty(hostLog, 'scrollHeight', { value: 1200, configurable: true });
@@ -254,7 +266,11 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
     fireEvent.scroll(hostLog);
 
     const jumpBtn = await host.findByRole('button', { name: /ir para a última mensagem efêmera/i });
-    expect(jumpBtn.className).toContain('bg-[#5B3DF5]');
+    expect(jumpBtn.className).toContain('h-10');
+    expect(jumpBtn.className).toContain('w-10');
+    expect(jumpBtn.className).toContain('rounded-full');
+    expect(jumpBtn.className).toContain('bg-app-shell');
+    expect(jumpBtn.className).not.toContain('bg-[#5B3DF5]');
 
     const scrollCallsBeforeIncoming = countHostScrollCalls();
 
@@ -419,5 +435,108 @@ describe('PULSO Ticket 04: Slack-style Room UX', () => {
     expect(window.localStorage?.length ?? 0).toBe(0);
     expect(window.sessionStorage?.length ?? 0).toBe(0);
     expect(document.cookie).toBe('');
+  });
+
+  it('clusters consecutive messages by senderId, omits repeated incoming header/avatar, and restores them on author switch', async () => {
+    const user = userEvent.setup();
+    const hub = new InMemoryTransportHub();
+
+    const hostView = render(<App transport={hub.createTransport()} initialLocale="pt-br" />);
+    const guestView = render(<App transport={hub.createTransport()} initialLocale="pt-br" />);
+
+    const host = within(hostView.container);
+    const guest = within(guestView.container);
+
+    await user.type(host.getByLabelText(/seu nome/i), 'Ana');
+    await user.click(host.getByRole('button', { name: /criar nova sala/i }));
+    await waitFor(() => {
+      expect(host.getByText(/sua sala foi criada!/i)).toBeInTheDocument();
+    });
+
+    const inviteUrl = await copyHostInviteUrl(user, host);
+    await user.click(guest.getByLabelText(/link ou convite da sala/i));
+    await user.paste(inviteUrl);
+    await user.type(guest.getByLabelText(/seu nome/i), 'João Silva');
+    await user.click(guest.getByRole('button', { name: /entrar na sala/i }));
+
+    await waitFor(() => {
+      expect(host.getAllByText(/2 pessoas online/i).length).toBeGreaterThan(0);
+    });
+
+    await confirmMutualSas(user, host, guest);
+
+    const hostComposer = host.getByLabelText(/^mensagem efêmera$/i);
+    const guestComposer = guest.getByLabelText(/^mensagem efêmera$/i);
+
+    // Guest sends 2 consecutive messages -> Host observes incoming cluster start then continuation
+    await user.type(guestComposer, 'Oi Ana 1{enter}');
+    await waitFor(() => {
+      expect(host.getByText('Oi Ana 1')).toBeInTheDocument();
+    });
+    await user.type(guestComposer, 'Oi Ana 2{enter}');
+    await waitFor(() => {
+      expect(host.getByText('Oi Ana 2')).toBeInTheDocument();
+    });
+
+    // Host replies with 2 consecutive messages -> Host observes outgoing cluster start then continuation
+    await user.type(hostComposer, 'Resposta 1{enter}');
+    await waitFor(() => {
+      expect(host.getByText('Resposta 1')).toBeInTheDocument();
+    });
+    await user.type(hostComposer, 'Resposta 2{enter}');
+    await waitFor(() => {
+      expect(host.getByText('Resposta 2')).toBeInTheDocument();
+    });
+
+    // Guest sends again -> author switch starts a new incoming cluster
+    await user.type(guestComposer, 'Voltei{enter}');
+    await waitFor(() => {
+      expect(host.getByText('Voltei')).toBeInTheDocument();
+    });
+
+    const hostLog = host.getByRole('log', { name: /mensagens efêmeras/i });
+    const articles = within(hostLog).getAllByRole('article');
+    expect(articles).toHaveLength(5);
+
+    // 1st incoming message: cluster start, shows sender name & JS avatar, rounded-tl-none
+    expect(articles[0]).toHaveAttribute('data-message-direction', 'incoming');
+    expect(articles[0]).toHaveAttribute('data-cluster-start', 'true');
+    expect(articles[0].className).toContain('mt-0');
+    expect(within(articles[0]).getByText('João Silva')).toBeInTheDocument();
+    expect(within(articles[0]).getByText('JS')).toBeInTheDocument();
+    const firstIncomingBubble = host.getByText('Oi Ana 1').closest('div[class*="bg-bubble-"]')!;
+    expect(firstIncomingBubble.className).toContain('rounded-tl-none');
+    expect(firstIncomingBubble.querySelector('time')).not.toBeNull();
+
+    // 2nd consecutive incoming message: continuation, omits repeated sender name & JS avatar
+    expect(articles[1]).toHaveAttribute('data-message-direction', 'incoming');
+    expect(articles[1]).toHaveAttribute('data-cluster-start', 'false');
+    expect(articles[1].className).toContain('mt-[2px]');
+    expect(within(articles[1]).queryByText('João Silva')).not.toBeInTheDocument();
+    expect(within(articles[1]).queryByText('JS')).not.toBeInTheDocument();
+    const secondIncomingBubble = host.getByText('Oi Ana 2').closest('div[class*="bg-bubble-"]')!;
+    expect(secondIncomingBubble.className).not.toContain('rounded-tl-none');
+    expect(secondIncomingBubble.querySelector('time')).not.toBeNull();
+
+    // 3rd message (1st outgoing): author switch mt-[12px], cluster start, rounded-tr-none
+    expect(articles[2]).toHaveAttribute('data-message-direction', 'outgoing');
+    expect(articles[2]).toHaveAttribute('data-cluster-start', 'true');
+    expect(articles[2].className).toContain('mt-[12px]');
+    const firstOutgoingBubble = host.getByText('Resposta 1').closest('div[class*="bg-bubble-"]')!;
+    expect(firstOutgoingBubble.className).toContain('rounded-tr-none');
+
+    // 4th message (2nd outgoing): continuation mt-[2px], no corner anchor
+    expect(articles[3]).toHaveAttribute('data-message-direction', 'outgoing');
+    expect(articles[3]).toHaveAttribute('data-cluster-start', 'false');
+    expect(articles[3].className).toContain('mt-[2px]');
+    const secondOutgoingBubble = host.getByText('Resposta 2').closest('div[class*="bg-bubble-"]')!;
+    expect(secondOutgoingBubble.className).not.toContain('rounded-tr-none');
+
+    // 5th message (incoming after author switch): mt-[12px], cluster start restored with sender name & JS avatar
+    expect(articles[4]).toHaveAttribute('data-message-direction', 'incoming');
+    expect(articles[4]).toHaveAttribute('data-cluster-start', 'true');
+    expect(articles[4].className).toContain('mt-[12px]');
+    expect(within(articles[4]).getByText('João Silva')).toBeInTheDocument();
+    expect(within(articles[4]).getByText('JS')).toBeInTheDocument();
   });
 });
