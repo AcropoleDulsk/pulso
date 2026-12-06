@@ -20,7 +20,6 @@ ACCENT_RGB = (0, 168, 132)
 
 TRAY_TEMPLATE_RGB = (0, 0, 0)
 
-CANONICAL_PULSE_PATH = "M4 26H13L17 31L23 19L28 33L34 8L40 40L46 16L51 26H60"
 PULSE_POINTS: tuple[tuple[float, float], ...] = (
     (4.0, 26.0),
     (13.0, 26.0),
@@ -33,6 +32,30 @@ PULSE_POINTS: tuple[tuple[float, float], ...] = (
     (51.0, 26.0),
     (60.0, 26.0),
 )
+
+
+def _format_svg_coord(value: float) -> str:
+    """Format whole-number coordinates without trailing decimals."""
+    return str(int(value)) if float(value).is_integer() else f"{value:g}"
+
+
+def build_pulse_svg_path(points: tuple[tuple[float, float], ...] | list[tuple[float, float]]) -> str:
+    """Build an SVG M/H/L path string from polyline coordinates."""
+    if not points:
+        return ""
+    x0, y0 = points[0]
+    parts = [f"M{_format_svg_coord(x0)} {_format_svg_coord(y0)}"]
+    prev_y = y0
+    for x, y in points[1:]:
+        if y == prev_y:
+            parts.append(f"H{_format_svg_coord(x)}")
+        else:
+            parts.append(f"L{_format_svg_coord(x)} {_format_svg_coord(y)}")
+        prev_y = y
+    return "".join(parts)
+
+
+CANONICAL_PULSE_PATH = build_pulse_svg_path(PULSE_POINTS)
 
 # Optical center of pulse path in 64x48 space (midpoint of [8, 40] is 24; baseline is 26).
 PULSE_CENTER_X = 32.0
@@ -308,10 +331,13 @@ def generate_all(output_root: Path) -> None:
         ("128x128@2x.png", 256),
         ("icon.png", 512),
     )
+    rendered_desktop: dict[int, Image.Image] = {}
     for filename, size in desktop_pngs:
-        render_app_icon(size, APP_SQUIRCLE_FILL_RATIO).save(icons_dir / filename, format="PNG")
+        img = render_app_icon(size, APP_SQUIRCLE_FILL_RATIO)
+        rendered_desktop[size] = img
+        img.save(icons_dir / filename, format="PNG")
 
-    render_app_icon(32, APP_SQUIRCLE_FILL_RATIO).save(
+    rendered_desktop[32].save(
         output_root / "public" / "favicon-32x32.png",
         format="PNG",
     )
