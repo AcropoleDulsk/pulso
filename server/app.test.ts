@@ -331,6 +331,44 @@ describe('Fastify app in-process seam (inject + injectWS)', () => {
     expect(resolveDefaultStaticDir()).toBe(customStaticDir);
   });
 
+  it('ignores source checkout assets/ and resolves compiled dist/ in resolveDefaultStaticDir()', () => {
+    const tempRoot = mkdtempSync(join(tmpdir(), 'pulso-static-resolve-'));
+    cleanups.push(() => rmSync(tempRoot, { recursive: true, force: true }));
+
+    // Simulate a source checkout that has index.html + assets/ + package.json/src/ alongside dist/
+    const sourceServerDir = join(tempRoot, 'server');
+    const distDir = join(tempRoot, 'dist');
+    const distServerDir = join(distDir, 'server');
+    mkdirSync(sourceServerDir, { recursive: true });
+    mkdirSync(join(tempRoot, 'assets'), { recursive: true });
+    mkdirSync(join(tempRoot, 'src'), { recursive: true });
+    mkdirSync(join(distDir, 'assets'), { recursive: true });
+    mkdirSync(distServerDir, { recursive: true });
+    writeFileSync(join(tempRoot, 'index.html'), '<!doctype html><script type="module" src="/src/main.tsx"></script>');
+    writeFileSync(join(tempRoot, 'package.json'), '{}');
+    writeFileSync(join(distDir, 'index.html'), '<!doctype html>');
+
+    expect(
+      resolveDefaultStaticDir({
+        env: {},
+        cwd: tempRoot,
+        execPath: process.execPath,
+        importMetaUrl: '',
+        dirnamePath: sourceServerDir,
+      }),
+    ).toBe(distDir);
+
+    expect(
+      resolveDefaultStaticDir({
+        env: {},
+        cwd: tempRoot,
+        execPath: process.execPath,
+        importMetaUrl: '',
+        dirnamePath: distServerDir,
+      }),
+    ).toBe(distDir);
+  });
+
   it('auto-populates turnConfigured on GET /api/runtime in normal mode without overwriting explicit values or leaking into tor mode', async () => {
     const appWithTurn = await createServer({
       iceServersProvider: () => [{ urls: 'turn:turn.example.org:3478' }],
