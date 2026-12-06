@@ -87,6 +87,21 @@ describe('scripts/build-macos-arm64.mjs', () => {
     expect(hasSeaSupport({ single_executable_application: true })).toBe(true);
     expect(hasSeaSupport({ single_executable_application: false })).toBe(false);
     expect(hasSeaSupport(undefined)).toBe(false);
+
+    const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'config');
+    Object.defineProperty(process, 'config', {
+      value: { variables: { single_executable_application: true } },
+      configurable: true,
+    });
+    try {
+      expect(hasSeaSupport()).toBe(true);
+      expect(hasSeaSupport(undefined)).toBe(false);
+      expect(hasSeaSupport(null as unknown as undefined)).toBe(false);
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(process, 'config', originalDescriptor);
+      }
+    }
   });
 
   it('resolves bundle path, Tauri args, and cached Node SEA path', () => {

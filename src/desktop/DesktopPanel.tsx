@@ -513,29 +513,28 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
   const isDark = theme === 'dark';
 
   return (
-    <main className="relative isolate min-h-dvh bg-canvas text-ink px-4 py-4 sm:px-6 sm:py-5">
-      <div className="pulso-atmosphere -z-10" aria-hidden="true" />
+    <main className="min-h-dvh bg-page-neutral text-text-primary px-4 py-4 sm:px-6 sm:py-5">
       <div className="mx-auto flex w-full max-w-lg flex-col gap-4">
         {/* Header */}
         <header className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
             <PulsoLogo size="sm" />
-            <span className="inline-flex items-center rounded-full border border-line-strong bg-surface/80 px-2.5 py-0.5 text-xs font-semibold text-ink">
+            <span className="inline-flex items-center rounded-full border border-border-subtle bg-app-shell px-2.5 py-0.5 text-xs font-medium text-text-secondary">
               {isTorFlavor ? dt.flavorTorTitle : dt.flavorLocalTitle}
             </span>
           </div>
 
           <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-1 rounded-full border border-line bg-surface/75 px-2.5 py-1 text-xs text-ink-2">
+            <label className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-app-shell px-2.5 py-1.5 text-xs text-text-secondary hover:bg-item-hover">
               <Globe className="h-3.5 w-3.5" aria-hidden="true" />
               <select
                 aria-label={t.localeSelector.label}
                 value={locale}
                 onChange={(e) => setLocale(e.target.value as Locale)}
-                className="bg-transparent text-xs font-medium text-ink focus:outline-none cursor-pointer"
+                className="bg-transparent text-xs font-medium text-text-primary focus:outline-none cursor-pointer"
               >
                 {LOCALE_OPTIONS.map((opt) => (
-                  <option key={opt.code} value={opt.code} className="bg-surface text-ink">
+                  <option key={opt.code} value={opt.code} className="bg-app-shell text-text-primary">
                     {opt.label}
                   </option>
                 ))}
@@ -546,7 +545,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               type="button"
               onClick={toggleTheme}
               aria-label={isDark ? t.theme.switchToLight : t.theme.switchToDark}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface/75 text-ink-2 hover:text-ink cursor-pointer"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border-subtle bg-app-shell text-text-secondary hover:bg-item-hover hover:text-text-primary cursor-pointer"
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -557,15 +556,15 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
         {trayNoticeVisible && (
           <section
             role="status"
-            className="flex items-start gap-2.5 rounded-2xl border border-accent/30 bg-accent-soft px-3.5 py-3 text-xs text-ink"
+            className="flex items-start gap-2.5 rounded-lg border border-border-subtle bg-app-shell px-3.5 py-2.5 text-xs text-text-primary"
           >
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-accent-ink" aria-hidden="true" />
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
             <p className="flex-1 leading-relaxed">{dt.trayMinimizedNotice}</p>
             <button
               type="button"
               aria-label={dt.dismissNotice}
               onClick={() => setTrayNoticeVisible(false)}
-              className="rounded-lg p-1 text-ink-2 hover:text-ink cursor-pointer"
+              className="rounded-lg p-1 text-text-secondary hover:text-text-primary hover:bg-item-hover cursor-pointer"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -573,34 +572,31 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
         )}
 
         {/* Main Card */}
-        <section
-          className="rounded-3xl border border-line bg-surface p-5"
-          style={{ boxShadow: 'var(--shadow-panel)' }}
-        >
-          <p className="text-xs text-ink-2 leading-relaxed">
+        <section className="rounded-xl border border-border-subtle bg-app-shell p-5">
+          <p className="text-xs text-text-secondary leading-relaxed">
             {isTorFlavor ? dt.flavorTorSubtitle : dt.flavorLocalSubtitle}
           </p>
 
           {/* Status Strip */}
-          <div className="mt-4 flex items-center justify-between gap-2 rounded-2xl border border-line bg-surface-2/80 px-3.5 py-2.5">
+          <div className="mt-4 flex items-center justify-between gap-2 rounded-lg border border-border-subtle bg-surface-subtle px-3.5 py-2.5">
             <div>
-              <p className="type-eyebrow text-ink-3">{dt.statusLabel}</p>
-              <p className="mt-1 text-sm font-semibold text-ink">{statusText}</p>
+              <p className="text-[11px] font-medium uppercase tracking-wider text-text-secondary">{dt.statusLabel}</p>
+              <p className="mt-0.5 text-sm font-semibold text-text-primary">{statusText}</p>
             </div>
             {state.phase === 'ready' ? (
-              <CheckCircle2 className="h-5 w-5 text-emerald-500 shrink-0" aria-hidden="true" />
+              <CheckCircle2 className="h-5 w-5 text-accent-primary shrink-0" aria-hidden="true" />
             ) : state.phase === 'stalled' || state.phase === 'error' ? (
               <ShieldAlert className="h-5 w-5 text-amber-500 shrink-0" aria-hidden="true" />
             ) : isRunning ? (
-              <Loader2 className="h-5 w-5 animate-spin text-accent shrink-0" aria-hidden="true" />
+              <Loader2 className="h-5 w-5 animate-spin text-accent-primary shrink-0" aria-hidden="true" />
             ) : (
-              <LockKeyhole className="h-5 w-5 text-ink-3 shrink-0" aria-hidden="true" />
+              <LockKeyhole className="h-5 w-5 text-text-secondary shrink-0" aria-hidden="true" />
             )}
           </div>
 
           {/* Stopped confirmation */}
           {state.stoppedFeedback && (
-            <p className="mt-3 rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+            <p className="mt-3 rounded-lg border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-[#12261E] px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200">
               {state.stoppedFeedback === 'purged' ? dt.purgedConfirmation : dt.stoppedConfirmation}
             </p>
           )}
@@ -609,7 +605,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
           {(validationError || resolvedErrorMessage) && (
             <div
               role="alert"
-              className="mt-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300"
+              className="mt-3 rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-[#2E1619] px-3.5 py-2.5 text-xs text-red-800 dark:text-red-200"
             >
               {validationError ?? resolvedErrorMessage}
             </div>
@@ -619,7 +615,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
           {isTorFlavor ? (
             <form onSubmit={handleStartTor} className="mt-4 flex flex-col gap-3">
               <fieldset disabled={!canStart}>
-                <legend className="text-xs font-semibold text-ink mb-2">
+                <legend className="text-xs font-semibold text-text-primary mb-2">
                   {dt.tor.connectionGroupLabel}
                 </legend>
                 <div
@@ -648,9 +644,9 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                   ).map((option) => (
                     <label
                       key={option.id}
-                      className={`flex items-start gap-2.5 rounded-2xl border p-3 text-left transition-colors ${bridgeMode === option.id
-                          ? 'border-accent bg-accent-soft'
-                          : 'border-line bg-surface-2/40 hover:border-line-strong'
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors ${bridgeMode === option.id
+                          ? 'border-accent-primary bg-surface-subtle'
+                          : 'border-border-subtle bg-app-shell hover:bg-item-hover'
                         } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                     >
                       <input
@@ -663,11 +659,11 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                           setValidationError(null);
                         }}
                         disabled={!canStart}
-                        className="mt-1 accent-accent"
+                        className="mt-1 accent-accent-primary"
                       />
                       <span className="flex flex-col">
-                        <span className="text-sm font-semibold text-ink">{option.label}</span>
-                        <span className="text-xs text-ink-2">{option.hint}</span>
+                        <span className="text-sm font-medium text-text-primary">{option.label}</span>
+                        <span className="text-xs text-text-secondary">{option.hint}</span>
                       </span>
                     </label>
                   ))}
@@ -675,8 +671,8 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               </fieldset>
 
               {bridgeMode === 'custom' && (
-                <div className="rounded-2xl border border-line bg-surface-2/60 p-3 text-xs">
-                  <label htmlFor="custom-bridges-input" className="block font-semibold text-ink">
+                <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 text-xs">
+                  <label htmlFor="custom-bridges-input" className="block font-medium text-text-primary">
                     {dt.tor.customBridgesLabel}
                   </label>
                   <textarea
@@ -689,11 +685,11 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                     }}
                     disabled={!canStart}
                     placeholder={dt.tor.customBridgesPlaceholder}
-                    className="mt-1.5 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-2 text-xs font-mono-tabular text-ink focus:outline-none"
+                    className="mt-1.5 w-full rounded-lg border border-border-subtle bg-input px-3 py-2 text-xs font-mono-tabular text-text-primary focus:border-accent-primary focus:outline-none"
                   />
-                  <p className="mt-2 font-semibold text-ink-2">{dt.tor.customBridgesHelpTitle}</p>
-                  <p className="mt-0.5 text-ink-2 leading-relaxed">{dt.tor.customBridgesHelpBody}</p>
-                  <p className="mt-1.5 text-ink-3">{dt.tor.customBridgesRamNotice}</p>
+                  <p className="mt-2 font-medium text-text-secondary">{dt.tor.customBridgesHelpTitle}</p>
+                  <p className="mt-0.5 text-text-secondary leading-relaxed">{dt.tor.customBridgesHelpBody}</p>
+                  <p className="mt-1.5 text-text-secondary">{dt.tor.customBridgesRamNotice}</p>
                 </div>
               )}
 
@@ -702,16 +698,16 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 state.phase === 'starting' ||
                 state.phase === 'stalled' ||
                 state.phase === 'ready') && (
-                  <div className="rounded-2xl border border-line bg-surface-2/60 p-3">
-                    <div className="flex items-center justify-between text-xs font-medium text-ink">
+                  <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3">
+                    <div className="flex items-center justify-between text-xs font-medium text-text-primary">
                       <span>{dt.tor.phases[state.torPhase]}</span>
-                      <span className="font-mono-tabular text-ink-2">
+                      <span className="font-mono-tabular text-text-secondary">
                         {dt.tor.progressPercent(state.torProgress)}
                       </span>
                     </div>
-                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-line">
+                    <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-border-subtle">
                       <div
-                        className="h-full rounded-full bg-accent transition-[width] duration-200"
+                        className="h-full rounded-full bg-accent-primary transition-[width] duration-200"
                         style={{ width: `${Math.max(4, Math.min(100, state.torProgress))}%` }}
                       />
                     </div>
@@ -722,17 +718,17 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               {state.phase === 'stalled' && (
                 <div
                   role="alert"
-                  className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs"
+                  className="rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] p-3.5 text-xs"
                 >
-                  <p className="font-semibold text-amber-800 dark:text-amber-300">
+                  <p className="font-semibold text-amber-900 dark:text-amber-200">
                     {dt.tor.stallTitle}
                   </p>
-                  <p className="mt-1 text-ink-2 leading-relaxed">{dt.tor.stallBody}</p>
+                  <p className="mt-1 text-amber-800 dark:text-amber-300 leading-relaxed">{dt.tor.stallBody}</p>
                   <div className="mt-3 flex flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={handleRestartWithSnowflake}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-3 py-2 text-xs font-semibold text-white hover:bg-accent-strong cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-accent-primary px-3 py-2 text-xs font-medium text-white hover:brightness-95 cursor-pointer"
                     >
                       <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                       {dt.tor.restartSnowflakeButton}
@@ -740,7 +736,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                     <button
                       type="button"
                       onClick={handleSwitchToCustomBridge}
-                      className="inline-flex items-center gap-1.5 rounded-xl border border-line-strong bg-surface px-3 py-2 text-xs font-semibold text-ink hover:bg-surface-2 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-app-shell px-3 py-2 text-xs font-medium text-text-primary hover:bg-item-hover cursor-pointer"
                     >
                       {dt.tor.pasteCustomBridgeButton}
                     </button>
@@ -751,7 +747,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               {canStart && (
                 <button
                   type="submit"
-                  className="mt-1 inline-flex min-h-[44px] items-center justify-center rounded-2xl bg-accent px-4 py-2.5 text-sm font-semibold text-white hover:bg-accent-strong cursor-pointer"
+                  className="mt-1 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-accent-primary px-4 py-2.5 text-sm font-medium text-white hover:brightness-95 cursor-pointer"
                 >
                   {dt.tor.startButton}
                 </button>
@@ -760,17 +756,17 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
           ) : (
             /* LOCAL / TUNNEL FLAVOR */
             <div className="mt-4 flex flex-col gap-3">
-              <div className="rounded-2xl border border-line bg-surface-2/60 p-3 text-xs">
-                <p className="font-semibold text-ink">{dt.local.trustModelTitle}</p>
-                <p className="mt-1 text-ink-2 leading-relaxed">{dt.local.trustModelBody}</p>
+              <div className="rounded-lg border border-border-subtle bg-surface-subtle p-3 text-xs">
+                <p className="font-medium text-text-primary">{dt.local.trustModelTitle}</p>
+                <p className="mt-1 text-text-secondary leading-relaxed">{dt.local.trustModelBody}</p>
               </div>
 
               {state.tunnelActive && state.publicOrigin && (
-                <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs">
-                  <p className="font-semibold text-emerald-700 dark:text-emerald-300">
+                <div className="rounded-lg border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-[#12261E] p-3 text-xs">
+                  <p className="font-semibold text-emerald-800 dark:text-emerald-200">
                     {dt.local.tunnelActiveBadge}
                   </p>
-                  <p className="mt-1 font-mono-tabular break-all text-ink">
+                  <p className="mt-1 font-mono-tabular break-all text-text-primary">
                     {dt.publicOriginLabel}: {state.publicOrigin}
                   </p>
                 </div>
@@ -779,18 +775,18 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
               {state.tunnelError && (
                 <div
                   role="alert"
-                  className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300"
+                  className="rounded-lg border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] p-3 text-xs text-amber-900 dark:text-amber-200"
                 >
                   {dt.local.tunnelErrorNotice(state.tunnelError)}
                 </div>
               )}
 
               {state.phase === 'ready' && !state.tunnelEnabled && (
-                <p className="text-xs text-ink-2">{dt.local.localOnlyReadyNotice}</p>
+                <p className="text-xs text-text-secondary">{dt.local.localOnlyReadyNotice}</p>
               )}
 
               {/* Collapsible Advanced Options (RAM-only TURN) */}
-              <div className="rounded-2xl border border-line bg-surface-2/40">
+              <div className="rounded-lg border border-border-subtle bg-app-shell">
                 <button
                   type="button"
                   aria-expanded={advancedOpen}
@@ -800,25 +796,25 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                     }
                     setAdvancedOpen((open) => !open);
                   }}
-                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-semibold text-ink cursor-pointer"
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-xs font-medium text-text-primary hover:bg-item-hover cursor-pointer"
                 >
                   <span>{dt.local.advancedOptionsToggle}</span>
                   {advancedOpen ? (
-                    <ChevronUp className="h-4 w-4 text-ink-2" />
+                    <ChevronUp className="h-4 w-4 text-text-secondary" />
                   ) : (
-                    <ChevronDown className="h-4 w-4 text-ink-2" />
+                    <ChevronDown className="h-4 w-4 text-text-secondary" />
                   )}
                 </button>
 
                 {advancedOpen && (
-                  <div className="border-t border-line px-3.5 py-3 flex flex-col gap-3 text-xs">
-                    <div className="rounded-xl border border-line bg-surface/80 px-3 py-2 text-ink-2 leading-relaxed flex flex-col gap-1">
+                  <div className="border-t border-border-subtle px-3.5 py-3 flex flex-col gap-3 text-xs">
+                    <div className="rounded-lg border border-border-subtle bg-surface-subtle px-3 py-2 text-text-secondary leading-relaxed flex flex-col gap-1">
                       <p>{dt.local.turnRamNotice}</p>
                       <p>{dt.local.turnMetadataNotice}</p>
                     </div>
 
                     <fieldset disabled={!canStart}>
-                      <legend className="text-xs font-semibold text-ink mb-2">
+                      <legend className="text-xs font-medium text-text-primary mb-2">
                         {dt.local.turnPresetGroupLabel}
                       </legend>
                       <div
@@ -832,9 +828,9 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                           return (
                             <label
                               key={preset.id}
-                              className={`flex items-start gap-2.5 rounded-xl border p-2.5 text-left transition-colors ${isSelected
-                                  ? 'border-accent bg-accent-soft'
-                                  : 'border-line bg-surface/60 hover:border-line-strong'
+                              className={`flex items-start gap-2.5 rounded-lg border p-2.5 text-left transition-colors ${isSelected
+                                  ? 'border-accent-primary bg-surface-subtle'
+                                  : 'border-border-subtle bg-app-shell hover:bg-item-hover'
                                 } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                             >
                               <input
@@ -844,11 +840,11 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                 checked={isSelected}
                                 onChange={() => handleSelectTurnPreset(preset.id)}
                                 disabled={!canStart}
-                                className="mt-0.5 accent-accent"
+                                className="mt-0.5 accent-accent-primary"
                               />
                               <span className="flex flex-col">
-                                <span className="text-xs font-semibold text-ink">{copy.label}</span>
-                                <span className="text-[11px] text-ink-2 leading-snug">{copy.hint}</span>
+                                <span className="text-xs font-medium text-text-primary">{copy.label}</span>
+                                <span className="text-[11px] text-text-secondary leading-snug">{copy.hint}</span>
                               </span>
                             </label>
                           );
@@ -859,7 +855,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                     {activeTurnPreset.credentialMode !== 'none' && (
                       <div className="flex flex-col gap-2.5">
                         <div>
-                          <label htmlFor="turn-urls-input" className="block font-medium text-ink">
+                          <label htmlFor="turn-urls-input" className="block font-medium text-text-primary">
                             {dt.local.turnUrlsLabel}
                           </label>
                           <textarea
@@ -872,7 +868,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                               dt.local.turnPresets[turnPreset].urlsPlaceholder ??
                               dt.local.turnUrlsPlaceholder
                             }
-                            className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                            className="mt-1 w-full rounded-lg border border-border-subtle bg-input px-3 py-2 text-xs font-mono-tabular text-text-primary focus:border-accent-primary focus:outline-none"
                           />
                         </div>
 
@@ -880,7 +876,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                           <div className="flex flex-col gap-2.5">
                             {!isTorFlavor && turnPreset === 'cloudflare' && (
                               <fieldset disabled={!canStart}>
-                                <legend className="text-xs font-medium text-ink mb-1.5">
+                                <legend className="text-xs font-medium text-text-primary mb-1.5">
                                   {dt.local.cloudflareAuthModeLabel}
                                 </legend>
                                 <div
@@ -906,10 +902,10 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                     return (
                                       <label
                                         key={modeOption.id}
-                                        className={`flex items-center gap-2 rounded-xl border px-2.5 py-2 text-xs transition-colors ${
+                                        className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs transition-colors ${
                                           activeMode
-                                            ? 'border-accent bg-accent-soft font-semibold text-ink'
-                                            : 'border-line bg-surface/60 text-ink-2 hover:border-line-strong'
+                                            ? 'border-accent-primary bg-surface-subtle font-medium text-text-primary'
+                                            : 'border-border-subtle bg-app-shell text-text-secondary hover:bg-item-hover'
                                         } ${!canStart ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
                                       >
                                         <input
@@ -924,7 +920,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                             });
                                           }}
                                           disabled={!canStart}
-                                          className="accent-accent"
+                                          className="accent-accent-primary"
                                         />
                                         <span>{modeOption.label}</span>
                                       </label>
@@ -940,7 +936,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                   <div>
                                     <label
                                       htmlFor="cloudflare-turn-key-id-input"
-                                      className="block font-medium text-ink"
+                                      className="block font-medium text-text-primary"
                                     >
                                       {dt.local.cloudflareTurnKeyIdLabel}
                                     </label>
@@ -958,13 +954,13 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                       }}
                                       placeholder={dt.local.cloudflareTurnKeyIdPlaceholder}
                                       disabled={!canStart}
-                                      className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                                      className="mt-1 w-full h-10 rounded-lg border border-border-subtle bg-input px-3 text-xs font-mono-tabular text-text-primary focus:border-accent-primary focus:outline-none"
                                     />
                                   </div>
                                   <div>
                                     <label
                                       htmlFor="cloudflare-api-token-input"
-                                      className="block font-medium text-ink"
+                                      className="block font-medium text-text-primary"
                                     >
                                       {dt.local.cloudflareApiTokenLabel}
                                     </label>
@@ -982,11 +978,11 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                       }}
                                       placeholder={dt.local.cloudflareApiTokenPlaceholder}
                                       disabled={!canStart}
-                                      className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs font-mono-tabular text-ink"
+                                      className="mt-1 w-full h-10 rounded-lg border border-border-subtle bg-input px-3 text-xs font-mono-tabular text-text-primary focus:border-accent-primary focus:outline-none"
                                     />
                                   </div>
                                 </div>
-                                <p className="text-[11px] text-ink-2 leading-relaxed">
+                                <p className="text-[11px] text-text-secondary leading-relaxed">
                                   {dt.local.cloudflareApiHint}
                                 </p>
                               </div>
@@ -995,7 +991,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                 <div>
                                   <label
                                     htmlFor="turn-username-input"
-                                    className="block font-medium text-ink"
+                                    className="block font-medium text-text-primary"
                                   >
                                     {dt.local.turnUsernameLabel}
                                   </label>
@@ -1007,13 +1003,13 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                       updateActiveTurnDraft({ username: e.target.value })
                                     }
                                     disabled={!canStart}
-                                    className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                    className="mt-1 w-full h-10 rounded-lg border border-border-subtle bg-input px-3 text-xs text-text-primary focus:border-accent-primary focus:outline-none"
                                   />
                                 </div>
                                 <div>
                                   <label
                                     htmlFor="turn-credential-input"
-                                    className="block font-medium text-ink"
+                                    className="block font-medium text-text-primary"
                                   >
                                     {dt.local.turnCredentialLabel}
                                   </label>
@@ -1025,7 +1021,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                                       updateActiveTurnDraft({ credential: e.target.value })
                                     }
                                     disabled={!canStart}
-                                    className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                                    className="mt-1 w-full h-10 rounded-lg border border-border-subtle bg-input px-3 text-xs text-text-primary focus:border-accent-primary focus:outline-none"
                                   />
                                 </div>
                               </div>
@@ -1035,7 +1031,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
 
                         {activeTurnPreset.credentialMode === 'secret' && (
                           <div>
-                            <label htmlFor="turn-secret-input" className="block font-medium text-ink">
+                            <label htmlFor="turn-secret-input" className="block font-medium text-text-primary">
                               {dt.local.turnSecretLabel}
                             </label>
                             <input
@@ -1044,7 +1040,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                               value={activeTurnDraft.secret}
                               onChange={(e) => updateActiveTurnDraft({ secret: e.target.value })}
                               disabled={!canStart}
-                              className="mt-1 w-full rounded-xl border border-line-strong bg-surface px-2.5 py-1.5 text-xs text-ink"
+                              className="mt-1 w-full h-10 rounded-lg border border-border-subtle bg-input px-3 text-xs text-text-primary focus:border-accent-primary focus:outline-none"
                             />
                           </div>
                         )}
@@ -1055,7 +1051,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                               type="button"
                               onClick={() => void handleTestTurnConnectivity()}
                               disabled={!canTestTurn}
-                              className="inline-flex min-h-[36px] items-center justify-center gap-2 self-start rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                              className="inline-flex min-h-[36px] items-center justify-center gap-2 self-start rounded-lg border border-border-subtle bg-transparent px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-item-hover disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                             >
                               {testingTurn && (
                                 <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -1066,7 +1062,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                             {turnProbeResult && turnProbeResult.ok && (
                               <p
                                 role="status"
-                                className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-700 dark:text-emerald-300"
+                                className="rounded-lg border border-emerald-200 dark:border-emerald-800/60 bg-emerald-50 dark:bg-[#12261E] px-3 py-2 text-xs font-medium text-emerald-800 dark:text-emerald-200"
                               >
                                 {dt.local.turnProbeSuccess(
                                   turnProbeResult.protocol,
@@ -1078,7 +1074,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                             {turnProbeErrorText && (
                               <div
                                 role="alert"
-                                className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-300"
+                                className="rounded-lg border border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-[#2E1619] px-3 py-2 text-xs text-red-800 dark:text-red-200"
                               >
                                 {turnProbeErrorText}
                               </div>
@@ -1096,14 +1092,14 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                   <button
                     type="button"
                     onClick={() => void handleStartLocal(true)}
-                    className="flex-1 inline-flex min-h-[44px] items-center justify-center rounded-2xl bg-accent px-4 py-2.5 text-sm font-semibold text-white hover:bg-accent-strong cursor-pointer"
+                    className="flex-1 inline-flex min-h-[44px] items-center justify-center rounded-lg bg-accent-primary px-4 py-2.5 text-sm font-medium text-white hover:brightness-95 cursor-pointer"
                   >
                     {dt.local.startWithTunnelButton}
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleStartLocal(false)}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-2xl border border-line-strong bg-surface-2 px-4 py-2.5 text-xs font-semibold text-ink hover:bg-surface cursor-pointer"
+                    className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-border-subtle bg-transparent px-4 py-2.5 text-xs font-medium text-text-primary hover:bg-item-hover cursor-pointer"
                   >
                     {dt.local.startLocalOnlyButton}
                   </button>
@@ -1114,17 +1110,17 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
 
           {/* Active URLs & Lifecycle Actions */}
           {(state.localUrl || state.onionAddress) && (
-            <div className="mt-4 flex flex-col gap-2 rounded-2xl border border-line bg-surface-2/70 p-3 text-xs">
+            <div className="mt-4 flex flex-col gap-2 rounded-lg border border-border-subtle bg-surface-subtle p-3 text-xs">
               {state.localUrl && (
                 <div>
-                  <span className="font-semibold text-ink-2">{dt.localUrlLabel}: </span>
-                  <span className="font-mono-tabular text-ink">{state.localUrl}</span>
+                  <span className="font-medium text-text-secondary">{dt.localUrlLabel}: </span>
+                  <span className="font-mono-tabular text-text-primary">{state.localUrl}</span>
                 </div>
               )}
               {state.onionAddress && (
                 <div>
-                  <span className="font-semibold text-ink-2">{dt.onionUrlLabel}: </span>
-                  <span className="font-mono-tabular break-all text-ink">{state.onionAddress}</span>
+                  <span className="font-medium text-text-secondary">{dt.onionUrlLabel}: </span>
+                  <span className="font-mono-tabular break-all text-text-primary">{state.onionAddress}</span>
                 </div>
               )}
             </div>
@@ -1136,7 +1132,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 <button
                   type="button"
                   onClick={() => void bridge.openInBrowser(state.localUrl!)}
-                  className="flex-1 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-accent px-4 py-2.5 text-sm font-semibold text-white hover:bg-accent-strong cursor-pointer"
+                  className="flex-1 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg bg-accent-primary px-4 py-2.5 text-sm font-medium text-white hover:brightness-95 cursor-pointer"
                 >
                   <ExternalLink className="h-4 w-4" aria-hidden="true" />
                   {dt.openRoomInBrowser}
@@ -1146,7 +1142,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 type="button"
                 onClick={() => void handleStopAndPurge()}
                 disabled={state.phase === 'stopping'}
-                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 disabled:opacity-50 cursor-pointer"
+                className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-2.5 text-sm font-medium text-destructive hover:bg-destructive/15 disabled:opacity-50 cursor-pointer"
               >
                 <Power className="h-4 w-4" aria-hidden="true" />
                 {dt.stopAndPurge}
@@ -1156,9 +1152,9 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
         </section>
 
         {/* Version & Update Policy Footer */}
-        <footer className="rounded-3xl border border-line bg-surface/85 px-4 py-3.5 text-xs text-ink-2">
+        <footer className="rounded-xl border border-border-subtle bg-app-shell px-4 py-3 text-xs text-text-secondary">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-mono-tabular font-semibold text-ink">
+            <span className="font-mono-tabular font-semibold text-text-primary">
               v{flavorInfo.appVersion}
               {isTorFlavor && flavorInfo.torVersion
                 ? ` · ${dt.tor.torVersionLabel(flavorInfo.torVersion)}`
@@ -1170,7 +1166,7 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
                 type="button"
                 onClick={() => void handleCheckUpdates()}
                 disabled={checkingUpdates}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-line-strong bg-surface px-3 py-1.5 text-xs font-semibold text-ink hover:bg-surface-2 disabled:opacity-50 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border-subtle bg-transparent px-3 py-1.5 text-xs font-medium text-text-primary hover:bg-item-hover disabled:opacity-50 cursor-pointer"
               >
                 {checkingUpdates ? dt.local.checkingUpdates : dt.local.checkUpdatesButton}
               </button>
@@ -1178,16 +1174,16 @@ function DesktopPanelContent({ bridge }: { bridge: DesktopBridge }) {
           </div>
 
           {isTorFlavor ? (
-            <div className="mt-2 flex flex-col gap-1 text-ink-2">
-              <p className="font-medium text-ink">{dt.tor.zeroClearnetNotice}</p>
+            <div className="mt-2 flex flex-col gap-1 text-text-secondary">
+              <p className="font-medium text-text-primary">{dt.tor.zeroClearnetNotice}</p>
               <p>{dt.tor.manualUpdateInstruction}</p>
-              <code className="rounded-lg bg-surface-2 px-2 py-1 font-mono-tabular text-[11px] text-ink select-all">
+              <code className="rounded-lg bg-surface-subtle px-2 py-1 font-mono-tabular text-[11px] text-text-primary select-all">
                 {dt.tor.manualUpdateMirrorUrl}
               </code>
             </div>
           ) : (
             updateNotice && (
-              <p role="status" className="mt-2 font-medium text-ink">
+              <p role="status" className="mt-2 font-medium text-text-primary">
                 {updateNotice}
               </p>
             )

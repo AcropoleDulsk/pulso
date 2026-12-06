@@ -219,6 +219,11 @@ export function RoomScreen({
     setSettingsOpen(true);
   };
 
+  const bannerBaseClass = 'mx-4 sm:mx-5 rounded-[8px] border px-4 text-xs';
+  const amberBannerSurfaceClass =
+    'border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] text-amber-900 dark:text-amber-200';
+  const amberBannerClass = `${bannerBaseClass} flex items-center justify-between gap-3 py-2.5 font-medium ${amberBannerSurfaceClass}`;
+
   const messageSection = (
     <>
       <ScreenShield
@@ -252,7 +257,7 @@ export function RoomScreen({
     </>
   );
   return (
-    <div className="h-dvh w-full flex overflow-hidden bg-[#F8F9FC] dark:bg-[#1A1C2A] transition-colors">
+    <div className="h-dvh w-full flex overflow-hidden bg-app-shell text-text-primary room-font-native transition-colors">
       <div className="pulso-print-notice" aria-hidden="true">
         {t.privacy.printBlockedNotice}
       </div>
@@ -275,7 +280,7 @@ export function RoomScreen({
         onLeaveRoom={() => setLeaveConfirmOpen(true)}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 min-h-0 relative">
+      <div className="flex-1 flex flex-col min-w-0 min-h-0 relative bg-chat-canvas">
         <RoomHeader
           roomCode={roomCode}
           roomMode={roomMode}
@@ -314,7 +319,7 @@ export function RoomScreen({
             role="status"
             aria-live="polite"
             data-sas-pending-banner="true"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 px-4 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+            className={`pulso-print-hide mt-2.5 ${amberBannerClass}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <ShieldAlert className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
@@ -327,7 +332,7 @@ export function RoomScreen({
             <button
               type="button"
               onClick={() => setSasModalOpen(true)}
-              className="shrink-0 rounded-lg bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
+              className="shrink-0 rounded-[8px] bg-amber-600 hover:bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer"
             >
               {t.e2ee.reopenSasModal}
             </button>
@@ -338,7 +343,7 @@ export function RoomScreen({
           <div
             role="note"
             data-tunnel-transparency-notice="true"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-start gap-2 rounded-xl border border-sky-200/90 dark:border-sky-500/30 bg-sky-50/80 dark:bg-sky-500/10 px-4 py-2 text-xs text-sky-950 dark:text-sky-100"
+            className={`pulso-print-hide mt-2.5 flex items-start gap-2 py-2 border-sky-200 dark:border-sky-800/60 bg-sky-50 dark:bg-[#132533] text-sky-950 dark:text-sky-100 ${bannerBaseClass}`}
           >
             <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-sky-600 dark:text-sky-300" aria-hidden="true" />
             <span>{t.tunnel.transparencyNotice(tunnelProviderLabel)}</span>
@@ -351,7 +356,7 @@ export function RoomScreen({
             aria-label={turnBadgeLabel}
             data-turn-transparency-notice="true"
             data-turn-provider={turnProviderLabel ? turnProvider : undefined}
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-start gap-2 rounded-xl border border-amber-200/90 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 px-4 py-2 text-xs text-amber-950 dark:text-amber-100"
+            className={`pulso-print-hide mt-2.5 flex items-start gap-2 py-2 border-amber-200 dark:border-amber-700/60 bg-amber-50 dark:bg-[#2A2215] text-amber-950 dark:text-amber-100 ${bannerBaseClass}`}
           >
             <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-600 dark:text-amber-300" aria-hidden="true" />
             <span>{turnNoticeLabel}</span>
@@ -363,7 +368,7 @@ export function RoomScreen({
             role="status"
             aria-live="polite"
             data-connection-status-banner="reconnecting"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center gap-2 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 px-4 py-2 text-xs font-medium text-amber-900 dark:text-amber-200"
+            className={`pulso-print-hide mt-2.5 flex items-center gap-2 py-2 font-medium ${bannerBaseClass} ${amberBannerSurfaceClass}`}
           >
             <RefreshCw className="h-3.5 w-3.5 shrink-0 animate-spin" aria-hidden="true" />
             <span>{t.room.reconnectingBanner}</span>
@@ -373,7 +378,7 @@ export function RoomScreen({
         {roomErrorCode && (
           <div
             role="alert"
-            className="pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-red-300 dark:border-red-500/40 bg-red-50 dark:bg-red-950/50 px-4 py-2.5 text-xs font-medium text-red-800 dark:text-red-200"
+            className={`pulso-print-hide mt-2.5 flex items-center justify-between gap-3 py-2.5 font-medium border-red-300 dark:border-red-800/60 bg-red-50 dark:bg-[#2E1619] text-red-800 dark:text-red-200 ${bannerBaseClass}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 dark:text-red-400" aria-hidden="true" />
@@ -384,7 +389,7 @@ export function RoomScreen({
                 type="button"
                 onClick={onDismissRoomError}
                 aria-label={t.errors.dismissError}
-                className="shrink-0 rounded-lg p-1 hover:bg-red-200/60 dark:hover:bg-red-500/20 transition cursor-pointer"
+                className="shrink-0 rounded-[8px] p-1 hover:bg-red-200/60 dark:hover:bg-red-500/20 transition cursor-pointer"
               >
                 <X className="h-3.5 w-3.5" aria-hidden="true" />
               </button>
@@ -397,10 +402,10 @@ export function RoomScreen({
             role={inactivityAlertLevel === 'critical' ? 'alert' : 'status'}
             aria-live={inactivityAlertLevel === 'critical' ? 'assertive' : 'polite'}
             data-inactivity-banner={inactivityAlertLevel}
-            className={`pulso-print-hide mx-4 sm:mx-5 mt-2.5 flex items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs font-medium transition-colors ${
+            className={`pulso-print-hide mt-2.5 flex items-center justify-between gap-3 py-2.5 font-medium transition-colors ${bannerBaseClass} ${
               inactivityAlertLevel === 'critical'
-                ? 'border-[#EF4444] bg-red-50 dark:bg-red-500/15 text-red-800 dark:text-red-200'
-                : 'border-[#F59E0B] bg-amber-50 dark:bg-amber-500/15 text-amber-900 dark:text-amber-200'
+                ? 'border-[#EF4444] bg-red-50 dark:bg-[#2E1619] text-red-800 dark:text-red-200'
+                : 'border-[#F59E0B] bg-amber-50 dark:bg-[#2A2215] text-amber-900 dark:text-amber-200'
             }`}
           >
             <div className="flex items-center gap-2 min-w-0">
@@ -420,7 +425,7 @@ export function RoomScreen({
               <button
                 type="button"
                 onClick={() => void onRenewActivity()}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer ${
+                className={`shrink-0 rounded-[8px] px-3 py-1.5 text-xs font-semibold text-white transition cursor-pointer ${
                   inactivityAlertLevel === 'critical'
                     ? 'bg-[#EF4444] hover:bg-red-600'
                     : 'bg-[#F59E0B] hover:bg-amber-600'
@@ -433,13 +438,13 @@ export function RoomScreen({
         )}
 
         {isTorMode && (
-          <div className="mx-4 sm:mx-5 mt-3 rounded-xl border border-purple-200 dark:border-purple-500/30 bg-purple-50/80 dark:bg-purple-500/10 px-4 py-2.5 text-xs text-purple-950 dark:text-purple-100 space-y-1">
+          <div className="mx-4 sm:mx-5 mt-3 rounded-[8px] border border-border-subtle bg-app-shell px-4 py-2.5 text-xs text-text-primary space-y-1">
             <p id="tor-video-blocked-notice" className="flex items-center gap-2 font-medium">
-              <VideoOff className="h-3.5 w-3.5 shrink-0 text-purple-700 dark:text-purple-300" aria-hidden="true" />
+              <VideoOff className="h-3.5 w-3.5 shrink-0 text-text-secondary" aria-hidden="true" />
               <span>{t.videoCall.torBlockedNotice}</span>
             </p>
-            <p className="flex items-start gap-2 text-[11px] text-purple-800/90 dark:text-purple-200/90 leading-relaxed">
-              <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-purple-600 dark:text-purple-300" aria-hidden="true" />
+            <p className="flex items-start gap-2 text-[11px] text-text-secondary leading-relaxed">
+              <Info className="h-3.5 w-3.5 shrink-0 mt-0.5 text-text-secondary" aria-hidden="true" />
               <span>{t.torMode.securityLevelNotice}</span>
             </p>
           </div>
@@ -450,7 +455,7 @@ export function RoomScreen({
             role="alert"
             data-media-error={videoCall.error}
             data-nat-no-turn={isNatBlockedWithoutTurn ? 'true' : undefined}
-            className="mx-4 sm:mx-5 mt-3 flex items-center justify-between gap-3 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 px-4 py-2.5 text-xs font-medium text-amber-900 dark:text-amber-200"
+            className={`mt-3 ${amberBannerClass}`}
           >
             <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
@@ -460,7 +465,7 @@ export function RoomScreen({
               type="button"
               onClick={videoCall.dismissError}
               aria-label={t.videoCall.dismissNotice}
-              className="shrink-0 rounded-lg p-1 hover:bg-amber-200/60 dark:hover:bg-amber-500/20 transition cursor-pointer"
+              className="shrink-0 rounded-[8px] p-1 hover:bg-amber-200/60 dark:hover:bg-amber-500/20 transition cursor-pointer"
             >
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
@@ -474,14 +479,14 @@ export function RoomScreen({
                 key={kind}
                 role="status"
                 aria-live="polite"
-                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-[#2E3248] bg-white dark:bg-[#232638] px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-xs"
+                className="flex items-center justify-between gap-3 rounded-[8px] border border-border-subtle bg-app-shell px-3.5 py-2 text-xs font-medium text-text-primary shadow-bubble"
               >
                 <span>{noticeTextMap[kind]}</span>
                 <button
                   type="button"
                   onClick={() => videoCall.dismissNotice(kind)}
                   aria-label={t.videoCall.dismissNotice}
-                  className="shrink-0 rounded-lg p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-100 transition cursor-pointer"
+                  className="shrink-0 rounded-[8px] p-1 text-text-secondary hover:text-text-primary transition cursor-pointer"
                 >
                   <X className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
@@ -516,10 +521,10 @@ export function RoomScreen({
             {videoCall.focusChatOpen ? (
               <aside
                 aria-label={t.messages.listAriaLabel}
-                className="fixed inset-0 z-30 md:static md:w-80 lg:w-96 shrink-0 flex flex-col border-l border-slate-200 dark:border-[#2E3248] bg-white dark:bg-[#1A1C2A] min-h-0"
+                className="fixed inset-0 z-30 md:static md:w-80 lg:w-96 shrink-0 flex flex-col border-l border-border-subtle bg-app-shell min-h-0"
               >
-                <div className="shrink-0 flex items-center justify-between px-3.5 py-2.5 border-b border-slate-200 dark:border-[#2E3248]">
-                  <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <div className="shrink-0 flex items-center justify-between px-3.5 py-2.5 bg-header border-b border-border-subtle">
+                  <span className="text-xs font-semibold text-text-primary">
                     {t.messages.listAriaLabel}
                   </span>
                   <button
@@ -527,7 +532,7 @@ export function RoomScreen({
                     onClick={() => videoCall.setFocusChatOpen(false)}
                     aria-label={t.videoCall.hideMessages}
                     aria-expanded="true"
-                    className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#232638] transition cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-[8px] px-2 py-1 text-xs font-medium text-text-secondary hover:bg-black/5 dark:hover:bg-white/5 transition cursor-pointer"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                     <span>{t.videoCall.hideMessages}</span>
@@ -536,16 +541,16 @@ export function RoomScreen({
                 {messageSection}
               </aside>
             ) : (
-              <div className="shrink-0 flex items-start border-l border-slate-200 dark:border-[#2E3248] bg-white dark:bg-[#1A1C2A] p-2">
+              <div className="shrink-0 flex items-start border-l border-border-subtle bg-app-shell p-2">
                 <button
                   type="button"
                   onClick={() => videoCall.setFocusChatOpen(true)}
                   aria-label={t.videoCall.showMessages}
                   aria-expanded="false"
-                  className="inline-flex flex-col items-center gap-1.5 rounded-xl border border-slate-200 dark:border-[#2E3248] bg-slate-50 dark:bg-[#232638] hover:bg-slate-100 dark:hover:bg-[#2B2F45] px-2.5 py-3 text-xs font-medium text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                  className="inline-flex flex-col items-center gap-1.5 rounded-[8px] border border-border-subtle bg-app-shell hover:bg-black/5 dark:hover:bg-white/5 px-2.5 py-3 text-xs font-medium text-text-primary transition cursor-pointer"
                 >
-                  <ChevronLeft className="h-4 w-4 text-[#5B3DF5] dark:text-[#818CF8]" aria-hidden="true" />
-                  <MessageSquare className="h-4 w-4 text-[#5B3DF5] dark:text-[#818CF8]" aria-hidden="true" />
+                  <ChevronLeft className="h-4 w-4 text-text-secondary" aria-hidden="true" />
+                  <MessageSquare className="h-4 w-4 text-accent-primary" aria-hidden="true" />
                   <span className="sr-only">{t.videoCall.showMessages}</span>
                 </button>
               </div>
@@ -564,8 +569,8 @@ export function RoomScreen({
                 className={
                   isHybridLayout
                     ? mobileVideoChatOpen
-                      ? 'order-2 flex-1 md:flex-none md:w-[20%] md:min-w-[230px] flex flex-col min-h-0 min-w-0 md:border-l md:border-slate-200 dark:md:border-[#2E3248]'
-                      : 'hidden md:order-2 md:flex md:flex-none md:w-[20%] md:min-w-[230px] md:flex-col md:min-h-0 md:min-w-0 md:border-l md:border-slate-200 dark:md:border-[#2E3248]'
+                      ? 'order-2 flex-1 md:flex-none md:w-[20%] md:min-w-[230px] flex flex-col min-h-0 min-w-0 md:border-l md:border-border-subtle'
+                      : 'hidden md:order-2 md:flex md:flex-none md:w-[20%] md:min-w-[230px] md:flex-col md:min-h-0 md:min-w-0 md:border-l md:border-border-subtle'
                     : 'flex-1 flex flex-col min-h-0 min-w-0'
                 }
               >
@@ -626,7 +631,7 @@ export function RoomScreen({
 
       {mobileSidebarOpen && (
         <div
-          className="pulso-print-hide fixed inset-0 z-40 flex md:hidden bg-slate-950/60 backdrop-blur-xs"
+          className="pulso-print-hide fixed inset-0 z-40 flex md:hidden bg-overlay-backdrop"
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               setMobileSidebarOpen(false);
@@ -638,7 +643,7 @@ export function RoomScreen({
             role="dialog"
             aria-modal="true"
             aria-label={t.room.sidebarAriaLabel}
-            className="w-72 max-w-[85vw] h-full flex flex-col justify-between bg-[#141522] text-slate-200 border-r border-slate-800/80 p-5 overflow-y-auto select-none shadow-2xl"
+            className="w-72 max-w-[85vw] h-full flex flex-col justify-between bg-app-shell text-text-primary border-r border-border-subtle overflow-y-auto select-none"
             onClick={(event) => event.stopPropagation()}
           >
             <RoomSidebarContent

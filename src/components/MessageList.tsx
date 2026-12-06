@@ -6,6 +6,22 @@ import { getInitials } from '../utils/formatters';
 
 const SCROLL_BOTTOM_THRESHOLD_PX = 48;
 
+const SENDER_COLOR_VARS = [
+  'var(--sender-1)',
+  'var(--sender-2)',
+  'var(--sender-3)',
+  'var(--sender-4)',
+  'var(--sender-5)',
+] as const;
+
+function getSenderColorVar(senderId: string): string {
+  let hash = 0;
+  for (let i = 0; i < senderId.length; i += 1) {
+    hash = (hash * 31 + senderId.charCodeAt(i)) >>> 0;
+  }
+  return SENDER_COLOR_VARS[hash % SENDER_COLOR_VARS.length];
+}
+
 function isNearBottom(element: HTMLElement): boolean {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= SCROLL_BOTTOM_THRESHOLD_PX;
 }
@@ -33,15 +49,15 @@ function TypingIndicator({ participantName }: { participantName: string }) {
     <div
       role="status"
       aria-live="polite"
-      className="flex items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400 pt-1"
+      className="flex items-center gap-2 text-[13px] text-text-secondary pt-2"
     >
       <span
         aria-hidden="true"
-        className="inline-flex items-center gap-1 rounded-full bg-[#EEF0FF] dark:bg-[#232638] px-2.5 py-1.5"
+        className="inline-flex items-center gap-1 rounded-full bg-bubble-incoming shadow-bubble px-2.5 py-1.5"
       >
-        <span className="h-1.5 w-1.5 rounded-full bg-[#5B3DF5] dark:bg-[#818CF8] animate-bounce [animation-delay:0ms]" />
-        <span className="h-1.5 w-1.5 rounded-full bg-[#5B3DF5] dark:bg-[#818CF8] animate-bounce [animation-delay:150ms]" />
-        <span className="h-1.5 w-1.5 rounded-full bg-[#5B3DF5] dark:bg-[#818CF8] animate-bounce [animation-delay:300ms]" />
+        <span className="h-1.5 w-1.5 rounded-full bg-accent-primary animate-bounce [animation-delay:0ms]" />
+        <span className="h-1.5 w-1.5 rounded-full bg-accent-primary animate-bounce [animation-delay:150ms]" />
+        <span className="h-1.5 w-1.5 rounded-full bg-accent-primary animate-bounce [animation-delay:300ms]" />
       </span>
       <span>{t.messages.typingIndicator(participantName)}</span>
     </div>
@@ -99,49 +115,49 @@ export function MessageList({
 
   if (messages.length === 0) {
     return (
-      <div className="flex-1 overflow-y-auto p-4 sm:p-8 flex flex-col items-center justify-center gap-4 bg-[#F8F9FC] dark:bg-[#1A1C2A] transition-colors">
+      <div className="flex-1 overflow-y-auto p-4 sm:p-8 flex flex-col items-center justify-center gap-4 bg-chat-canvas transition-colors">
         {isHost ? (
-          <section className="w-full max-w-md rounded-2xl bg-white dark:bg-[#232638] border border-slate-200/80 dark:border-[#2E3248] shadow-sm p-6 text-center transition-colors">
-            <div className="inline-flex items-center gap-2 rounded-full bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 px-3 py-1 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-              <CheckCircle2 className="h-4 w-4 text-[#22C55E]" aria-hidden="true" />
+          <section className="w-full max-w-md rounded-[8px] bg-app-shell border border-border-subtle shadow-bubble p-5 text-center transition-colors">
+            <div className="inline-flex items-center gap-2 rounded-full bg-accent-primary/10 border border-accent-primary/25 px-3 py-1 text-xs font-semibold text-text-primary">
+              <CheckCircle2 className="h-4 w-4 text-accent-primary" aria-hidden="true" />
               <span>{t.room.roomCreatedBadge}</span>
             </div>
 
-            <p className="mt-4 font-mono-tabular text-3xl font-bold tracking-widest text-[#111827] dark:text-slate-50">
+            <p className="mt-4 font-mono-tabular text-3xl font-bold tracking-widest text-text-primary">
               {roomCode}
             </p>
 
             {isTorMode ? (
-              <div className="mt-4 rounded-xl border border-purple-200 dark:border-purple-500/35 bg-purple-50/70 dark:bg-purple-500/10 p-3.5 text-left space-y-2">
+              <div className="mt-4 rounded-[8px] border border-border-subtle bg-chat-canvas/60 p-3.5 text-left space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-purple-800 dark:text-purple-200">
-                    <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-text-primary">
+                    <Lock className="h-3.5 w-3.5 text-text-secondary" aria-hidden="true" />
                     <span>{t.torMode.onionInstructionsTitle}</span>
                   </span>
                 </div>
                 {onionAddress && (
                   <div className="space-y-1.5">
-                    <p className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                    <p className="text-[11px] font-medium text-text-secondary">
                       {t.torMode.onionAddressLabel}
                     </p>
-                    <div className="flex items-center justify-between gap-2 rounded-lg border border-purple-200/80 dark:border-purple-500/30 bg-white dark:bg-[#141522] px-2.5 py-2">
-                      <code className="font-mono-tabular text-xs text-[#111827] dark:text-slate-100 break-all">
+                    <div className="flex items-center justify-between gap-2 rounded-[8px] border border-border-subtle bg-app-shell px-2.5 py-2">
+                      <code className="font-mono-tabular text-xs text-text-primary break-all">
                         {onionAddress}
                       </code>
                       {onCopyOnion && (
                         <button
                           type="button"
                           onClick={onCopyOnion}
-                          className="shrink-0 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-[#2E3248] bg-slate-50 dark:bg-[#1B1D2C] hover:bg-slate-100 dark:hover:bg-[#2B2F45] px-2.5 py-1 text-[11px] font-semibold text-[#111827] dark:text-slate-100 transition cursor-pointer"
+                          className="shrink-0 inline-flex items-center gap-1 rounded-[8px] border border-border-subtle bg-chat-canvas/60 hover:bg-chat-canvas px-2.5 py-1 text-[11px] font-semibold text-text-primary transition cursor-pointer"
                         >
                           {copiedOnion ? (
                             <>
-                              <Check className="h-3 w-3 text-[#22C55E]" aria-hidden="true" />
+                              <Check className="h-3 w-3 text-accent-primary" aria-hidden="true" />
                               <span>{t.torMode.onionCopied}</span>
                             </>
                           ) : (
                             <>
-                              <Copy className="h-3 w-3" aria-hidden="true" />
+                              <Copy className="h-3 w-3 text-text-secondary" aria-hidden="true" />
                               <span>{t.torMode.copyOnion}</span>
                             </>
                           )}
@@ -150,15 +166,15 @@ export function MessageList({
                     </div>
                   </div>
                 )}
-                <p className="text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                <p className="text-xs leading-relaxed text-text-primary">
                   {t.torMode.hostReadyStatus}
                 </p>
-                <p className="text-[11px] leading-relaxed text-slate-600 dark:text-slate-300">
+                <p className="text-[11px] leading-relaxed text-text-secondary">
                   {t.torMode.onionInstructionsBody}
                 </p>
               </div>
             ) : (
-              <p className="mt-2.5 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+              <p className="mt-2.5 text-xs leading-relaxed text-text-secondary">
                 {t.room.emptyHostInviteHint}
               </p>
             )}
@@ -169,16 +185,16 @@ export function MessageList({
                   <button
                     type="button"
                     onClick={onCopyCompactInvite}
-                    className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-[#2E3248] bg-white dark:bg-[#1B1D2C] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3.5 py-2.5 text-sm font-medium text-[#111827] dark:text-slate-100 transition cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 rounded-[8px] border border-border-subtle bg-app-shell hover:bg-chat-canvas/60 px-3.5 py-2.5 text-sm font-medium text-text-primary transition cursor-pointer"
                   >
                     {copiedCompactInvite ? (
                       <>
-                        <Check className="h-4 w-4 text-[#22C55E]" />
+                        <Check className="h-4 w-4 text-accent-primary" />
                         <span>{t.room.compactInviteCopied}</span>
                       </>
                     ) : (
                       <>
-                        <Copy className="h-4 w-4 text-slate-500 dark:text-slate-400" />
+                        <Copy className="h-4 w-4 text-text-secondary" />
                         <span>{t.room.copyCompactInvite}</span>
                       </>
                     )}
@@ -188,18 +204,18 @@ export function MessageList({
                 <button
                   type="button"
                   onClick={onShareLink}
-                  className={`inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-[#2E3248] bg-white dark:bg-[#1B1D2C] hover:bg-slate-50 dark:hover:bg-[#2B2F45] px-3.5 py-2.5 text-sm font-medium text-[#111827] dark:text-slate-100 transition cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-2 rounded-[8px] border border-border-subtle bg-app-shell hover:bg-chat-canvas/60 px-3.5 py-2.5 text-sm font-medium text-text-primary transition cursor-pointer ${
                     onCopyCompactInvite ? '' : 'col-span-2'
                   }`}
                 >
                   {copiedLink ? (
                     <>
-                      <Check className="h-4 w-4 text-[#22C55E]" />
+                      <Check className="h-4 w-4 text-accent-primary" />
                       <span>{t.room.linkCopied}</span>
                     </>
                   ) : (
                     <>
-                      <Share2 className="h-4 w-4 text-[#5B3DF5] dark:text-[#818CF8]" />
+                      <Share2 className="h-4 w-4 text-accent-primary" />
                       <span>{t.room.share}</span>
                     </>
                   )}
@@ -207,27 +223,27 @@ export function MessageList({
               </div>
             )}
 
-            <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+            <div className="mt-4 inline-flex items-center gap-1.5 text-xs text-text-secondary">
               <Clock className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{t.room.roomExpiresIn1h}</span>
             </div>
           </section>
         ) : (
           <div className="text-center max-w-md space-y-2.5">
-            <p className="text-sm font-semibold text-[#111827] dark:text-slate-100">
+            <p className="text-sm font-semibold text-text-primary">
               {t.room.connectedToRoom(roomCode)}
             </p>
             {isTorMode && (
-              <div className="rounded-xl border border-purple-200 dark:border-purple-500/35 bg-purple-50/70 dark:bg-purple-500/10 px-4 py-3 text-xs text-purple-900 dark:text-purple-100 space-y-1.5">
+              <div className="rounded-[8px] border border-border-subtle bg-app-shell shadow-bubble px-4 py-3 text-xs text-text-primary space-y-1.5">
                 <p className="font-medium">{t.torMode.guestReadyStatus}</p>
                 {onionAddress && (
-                  <p className="font-mono-tabular text-[11px] text-purple-700 dark:text-purple-200 break-all">
+                  <p className="font-mono-tabular text-[11px] text-text-secondary break-all">
                     {onionAddress}
                   </p>
                 )}
               </div>
             )}
-            <p className="text-xs text-slate-600 dark:text-slate-400">
+            <p className="text-xs text-text-secondary">
               {t.room.emptyGuestHint}
             </p>
           </div>
@@ -249,41 +265,58 @@ export function MessageList({
         onContextMenu={(event) => event.preventDefault()}
         role="log"
         aria-label={t.messages.listAriaLabel}
-        className="flex-1 overflow-y-auto bg-white dark:bg-[#1A1C2A] p-4 sm:p-6 space-y-4 transition-colors select-none"
+        className="flex-1 overflow-y-auto bg-chat-canvas px-3 sm:px-6 py-3 transition-colors select-none"
       >
-        {messages.map((message) => {
+        {messages.map((message, index) => {
+          const isClusterStart = index === 0 || messages[index - 1].senderId !== message.senderId;
           const isOwn = message.senderId === localParticipantId;
-          const senderLabel = isOwn ? t.room.you : message.senderName;
-          const avatarBg = isOwn ? 'bg-[#3B82F6]' : 'bg-[#6344F5]';
-          const bubbleClass = isOwn
-            ? 'bg-[#EEF0FF] dark:bg-[#2D2856] text-[#111827] dark:text-[#F5F3FF] border border-[#5B3DF5]/15 dark:border-[#6344F5]/30'
-            : 'bg-[#F1F3F8] dark:bg-[#232638] text-[#111827] dark:text-[#F1F5F9] border border-slate-200/70 dark:border-[#2E3248]';
 
           return (
-            <article key={message.id} className="flex items-start gap-3 animate-message-in">
+            <article
+              key={message.id}
+              data-message-direction={isOwn ? 'outgoing' : 'incoming'}
+              data-cluster-start={isClusterStart ? 'true' : 'false'}
+              className={`flex items-start gap-2 animate-message-in ${
+                isOwn ? 'justify-end' : 'justify-start'
+              } ${index === 0 ? 'mt-0' : isClusterStart ? 'mt-[12px]' : 'mt-[2px]'}`}
+            >
+              {!isOwn &&
+                (isClusterStart ? (
+                  <div
+                    className="h-7 w-7 shrink-0 rounded-full flex items-center justify-center text-[11px] font-semibold text-white select-none mt-0.5"
+                    style={{ backgroundColor: getSenderColorVar(message.senderId) }}
+                    aria-hidden="true"
+                  >
+                    {getInitials(message.senderName)}
+                  </div>
+                ) : (
+                  <div className="w-7 shrink-0" aria-hidden="true" />
+                ))}
               <div
-                className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${avatarBg}`}
-                aria-hidden="true"
+                className={`max-w-[82%] md:max-w-[65%] pt-[6px] pr-[8px] pb-[8px] pl-[9px] rounded-[8px] ${
+                  isClusterStart ? (isOwn ? 'rounded-tr-none' : 'rounded-tl-none') : ''
+                } ${isOwn ? 'bg-bubble-outgoing' : 'bg-bubble-incoming'} text-text-primary shadow-bubble select-none`}
               >
-                {getInitials(message.senderName)}
-              </div>
-              <div className="min-w-0 max-w-xl">
-                <div className="flex items-baseline gap-2 mb-1">
-                  <span className="text-sm font-semibold text-[#111827] dark:text-slate-100">
-                    {senderLabel}
+                {!isOwn && isClusterStart && (
+                  <div
+                    className="text-[12.8px] font-semibold leading-[1.3] mb-0.5 truncate"
+                    style={{ color: getSenderColorVar(message.senderId) }}
+                  >
+                    {message.senderName}
+                  </div>
+                )}
+                <div
+                  className="select-none flow-root text-[14.2px] font-normal leading-[1.35] text-text-primary whitespace-pre-wrap break-words"
+                >
+                  <span onContextMenu={(event) => event.preventDefault()} className="select-none">
+                    {message.text}
                   </span>
                   <time
                     dateTime={new Date(message.createdAt).toISOString()}
-                    className="text-xs text-slate-500 dark:text-slate-400"
+                    className="float-right ml-2 mt-[4px] text-[11px] font-normal leading-none text-text-meta whitespace-nowrap select-none"
                   >
                     {formatRelativeTime(message.createdAt, now, locale)}
                   </time>
-                </div>
-                <div
-                  onContextMenu={(event) => event.preventDefault()}
-                  className={`select-none rounded-2xl rounded-tl-sm px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words ${bubbleClass}`}
-                >
-                  {message.text}
                 </div>
               </div>
             </article>
@@ -299,10 +332,10 @@ export function MessageList({
         <button
           type="button"
           onClick={handleScrollToLatest}
-          className="absolute bottom-4 right-4 sm:right-6 z-20 inline-flex items-center gap-1.5 rounded-full bg-[#5B3DF5] hover:bg-[#4E32D9] text-white shadow-lg px-4 py-2 text-xs font-semibold transition cursor-pointer"
+          aria-label={t.messages.scrollToLatest}
+          className="absolute bottom-4 right-4 z-20 inline-flex h-10 w-10 items-center justify-center rounded-full bg-app-shell border border-border-subtle text-text-secondary hover:text-text-primary shadow-bubble transition cursor-pointer"
         >
-          <ArrowDown className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>{t.messages.scrollToLatest}</span>
+          <ArrowDown className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
         </button>
       )}
     </div>

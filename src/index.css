@@ -1,79 +1,126 @@
 @import "tailwindcss";
-@import "@fontsource/inter/400.css";
-@import "@fontsource/inter/500.css";
-@import "@fontsource/inter/600.css";
-@import "@fontsource/inter/700.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* -------------------------------------------------------------------------
- * Design tokens — "Sinal Vital"
+ * Design tokens — Pulso (DESIGN.md Sections 3 & 7)
  * Semantic colors live in CSS variables so a single class flips the theme.
  * ---------------------------------------------------------------------- */
 :root {
+  /* Legacy compatibility tokens (preserved for existing test assertions) */
   --canvas: #f6f6fa;
   --surface: #ffffff;
-  --surface-2: #f2f2f8;
-  --line: rgb(16 17 38 / 0.08);
-  --line-strong: rgb(16 17 38 / 0.14);
-  --ink: #0d0e1a;
-  --ink-2: #4a4c62;
-  --ink-3: #7d8096;
   --accent: #5b3df5;
-  --accent-strong: #4a2fe0;
-  --accent-soft: rgb(91 61 245 / 0.07);
-  --accent-ink: #4a2fe0;
-  --signal-a: #4f46e5;
-  --signal-b: #8b2fc9;
-  --glow: rgb(91 61 245 / 0.16);
-  --grain-opacity: 0.035;
-  --shadow-panel:
-    0 1px 0 rgb(255 255 255 / 0.9) inset,
-    0 1px 2px rgb(16 17 38 / 0.04),
-    0 8px 24px -8px rgb(16 17 38 / 0.08),
-    0 32px 64px -24px rgb(49 32 140 / 0.14);
+
+  /* Design tokens — Pulso Room Chat (Anti-Slop, DESIGN.md Section 3) */
+  --bg-app-shell: #FFFFFF;
+  --bg-chat-canvas: #EFEAE2;
+  --bg-header: #FFFFFF;
+  --bg-composer-bar: #FFFFFF;
+  --bg-input: #FFFFFF;
+
+  --bubble-incoming: #FFFFFF;
+  --bubble-outgoing: #D9FDD3;
+  --bubble-shadow: 0 1px 0.5px rgba(11, 20, 26, 0.13);
+
+  --quote-bg-incoming: rgba(0, 0, 0, 0.04);
+  --quote-bg-outgoing: rgba(0, 0, 0, 0.05);
+
+  --text-primary: #111B21;
+  --text-secondary: #667781;
+  --text-meta: #667781;
+
+  --border-subtle: rgba(11, 20, 26, 0.08);
+
+  --accent-read: #53BDEB;
+  --accent-delivered: #667781;
+  --accent-primary: #00A884;
+
+  --sender-1: #027EB5;
+  --sender-2: #D85B2A;
+  --sender-3: #8E44AD;
+  --sender-4: #1F8A70;
+  --sender-5: #C0392B;
+
+  /* Global screen & modal tokens (DESIGN.md Section 7) */
+  --bg-page-neutral: #F0F2F5;
+  --bg-surface-subtle: #F0F2F5;
+  --bg-item-hover: rgba(0, 0, 0, 0.04);
+  --bg-item-active: #F0F2F5;
+  --overlay-backdrop: rgba(11, 20, 26, 0.55);
+  --shadow-modal: 0 12px 28px rgba(11, 20, 26, 0.18);
+  --accent-destructive: #EA0038;
 }
 
 .dark {
-  --canvas: #0c0d16;
-  --surface: #141522;
-  --surface-2: #1a1c2b;
-  --line: rgb(255 255 255 / 0.07);
-  --line-strong: rgb(255 255 255 / 0.12);
-  --ink: #f1f2f8;
-  --ink-2: #a6a9c0;
-  --ink-3: #6f7290;
-  --accent: #6a4fff;
-  --accent-strong: #7d66ff;
-  --accent-soft: rgb(125 102 255 / 0.12);
-  --accent-ink: #b0a3ff;
-  --signal-a: #6d66ff;
-  --signal-b: #b04de6;
-  --glow: rgb(106 79 255 / 0.22);
-  --grain-opacity: 0.05;
-  --shadow-panel:
-    0 1px 0 rgb(255 255 255 / 0.05) inset,
-    0 1px 2px rgb(0 0 0 / 0.3),
-    0 24px 64px -24px rgb(0 0 0 / 0.6);
+  /* Design tokens — Pulso Room Chat Dark (DESIGN.md Section 3) */
+  --bg-app-shell: #111B21;
+  --bg-chat-canvas: #0B141A;
+  --bg-header: #202C33;
+  --bg-composer-bar: #202C33;
+  --bg-input: #2A3942;
+
+  --bubble-incoming: #202C33;
+  --bubble-outgoing: #005C4B;
+  --bubble-shadow: 0 1px 0.5px rgba(0, 0, 0, 0.25);
+
+  --quote-bg-incoming: rgba(0, 0, 0, 0.2);
+  --quote-bg-outgoing: rgba(0, 0, 0, 0.2);
+
+  --text-primary: #E9EDEF;
+  --text-secondary: #8696A0;
+  --text-meta: rgba(233, 237, 239, 0.6);
+
+  --border-subtle: rgba(134, 150, 160, 0.15);
+
+  /* Global screen & modal tokens Dark (DESIGN.md Section 7) */
+  --bg-page-neutral: #0B141A;
+  --bg-surface-subtle: #202C33;
+  --bg-item-hover: rgba(255, 255, 255, 0.04);
+  --bg-item-active: #2A3942;
+  --overlay-backdrop: rgba(11, 20, 26, 0.55);
+  --shadow-modal: 0 12px 28px rgba(0, 0, 0, 0.45);
+  --accent-destructive: #EA0038;
 }
 
 @theme inline {
-  --color-canvas: var(--canvas);
-  --color-surface: var(--surface);
-  --color-surface-2: var(--surface-2);
-  --color-line: var(--line);
-  --color-line-strong: var(--line-strong);
-  --color-ink: var(--ink);
-  --color-ink-2: var(--ink-2);
-  --color-ink-3: var(--ink-3);
-  --color-accent: var(--accent);
-  --color-accent-strong: var(--accent-strong);
-  --color-accent-soft: var(--accent-soft);
-  --color-accent-ink: var(--accent-ink);
+  /* Room Chat anti-slop utility mappings */
+  --color-app-shell: var(--bg-app-shell);
+  --color-chat-canvas: var(--bg-chat-canvas);
+  --color-header: var(--bg-header);
+  --color-composer-bar: var(--bg-composer-bar);
+  --color-input: var(--bg-input);
+  --color-bubble-incoming: var(--bubble-incoming);
+  --color-bubble-outgoing: var(--bubble-outgoing);
+  --color-quote-incoming: var(--quote-bg-incoming);
+  --color-quote-outgoing: var(--quote-bg-outgoing);
+  --color-text-primary: var(--text-primary);
+  --color-text-secondary: var(--text-secondary);
+  --color-text-meta: var(--text-meta);
+  --color-border-subtle: var(--border-subtle);
+  --color-accent-read: var(--accent-read);
+  --color-accent-delivered: var(--accent-delivered);
+  --color-accent-primary: var(--accent-primary);
+  --color-sender-1: var(--sender-1);
+  --color-sender-2: var(--sender-2);
+  --color-sender-3: var(--sender-3);
+  --color-sender-4: var(--sender-4);
+  --color-sender-5: var(--sender-5);
+  --shadow-bubble: var(--bubble-shadow);
+  --font-room-system: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+
+  /* Section 7 utility mappings */
+  --color-page-neutral: var(--bg-page-neutral);
+  --color-surface-subtle: var(--bg-surface-subtle);
+  --color-item-hover: var(--bg-item-hover);
+  --color-item-active: var(--bg-item-active);
+  --color-overlay-backdrop: var(--overlay-backdrop);
+  --color-destructive: var(--accent-destructive);
+  --shadow-modal: var(--shadow-modal);
 }
 
 @theme {
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 
   /* Motion tokens (emil-design-eng). Strong curves only — never ease-in on UI. */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -86,31 +133,50 @@
 @layer base {
   html,
   body {
-    font-family: var(--font-sans);
-    font-feature-settings: "cv11" 1;
+    font-family: var(--font-room-system);
     text-rendering: optimizeLegibility;
   }
 
   body {
-    background-color: var(--canvas);
-    color: var(--ink);
+    background-color: var(--bg-page-neutral);
+    color: var(--text-primary);
   }
 
   .font-cjk,
   [data-locale="zh-CN"] {
-    font-family: "Inter", "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
   }
 
-  /* Codes, SAS and timers: Inter's own tabular figures instead of a terminal mono. */
+  /* Codes, SAS and timers: tabular figures instead of a terminal mono. */
   .font-mono-tabular {
-    font-family: var(--font-sans);
+    font-family: inherit;
     font-variant-numeric: tabular-nums slashed-zero;
-    font-feature-settings: "tnum" 1, "zero" 1, "ss01" 1, "cv11" 1;
+    font-feature-settings: "tnum" 1, "zero" 1;
   }
 
   /* One focus system: outline only (rings in markup are redundant). */
   :where(button, a, select, input, textarea, [role="switch"], [role="menuitem"], [role="menuitemradio"]):focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 2px;
+  }
+
+  .room-font-native {
+    font-family: var(--font-room-system);
+    font-feature-settings: normal;
+  }
+
+  .font-cjk .room-font-native,
+  [data-locale="zh-CN"] .room-font-native {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
+  }
+
+  .room-font-native .font-mono-tabular {
+    font-family: inherit;
+    font-variant-numeric: tabular-nums slashed-zero;
+  }
+
+  .room-font-native :where(button, a, select, input, textarea, [role="switch"], [role="menuitem"], [role="menuitemradio"]):focus-visible {
+    outline: 2px solid var(--accent-primary);
     outline-offset: 2px;
   }
 
@@ -128,65 +194,6 @@
 }
 
 /* -------------------------------------------------------------------------
- * Typography — tracking and leading scale inversely with size (apple-design §15)
- * ---------------------------------------------------------------------- */
-.type-display {
-  font-size: clamp(2.5rem, 1.6rem + 3.4vw, 4.5rem);
-  line-height: 1;
-  letter-spacing: -0.045em;
-  font-weight: 700;
-  text-wrap: balance;
-}
-
-.type-title {
-  font-size: clamp(2rem, 1.5rem + 2vw, 3rem);
-  line-height: 1.05;
-  letter-spacing: -0.035em;
-  font-weight: 700;
-  text-wrap: balance;
-}
-
-.type-lead {
-  font-size: 1.0625rem;
-  line-height: 1.6;
-  letter-spacing: -0.006em;
-  text-wrap: pretty;
-}
-
-.type-eyebrow {
-  font-size: 0.6875rem;
-  line-height: 1;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  font-weight: 600;
-}
-
-/* -------------------------------------------------------------------------
- * Atmosphere — static glow + film grain. Never animated (apple-design §14).
- * ---------------------------------------------------------------------- */
-.pulso-atmosphere {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  background:
-    radial-gradient(60rem 36rem at 12% -10%, var(--glow), transparent 60%),
-    radial-gradient(40rem 30rem at 100% 110%, rgb(139 47 201 / 0.07), transparent 60%);
-}
-
-.pulso-atmosphere::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  opacity: var(--grain-opacity);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-}
-
-.pulso-atmosphere[data-tone="quiet"] {
-  background: radial-gradient(50rem 32rem at 50% 0%, rgb(125 128 150 / 0.12), transparent 65%);
-}
-
-/* -------------------------------------------------------------------------
  * Choreographed entrances (choreograph skill: one entrance per container,
  * non-uniform delays, fill-mode both, never blocks interaction).
  * ---------------------------------------------------------------------- */
@@ -200,7 +207,6 @@
 @keyframes pulso-materialize {
   from {
     opacity: 0;
-    filter: blur(6px);
     transform: translateY(6px);
   }
 }

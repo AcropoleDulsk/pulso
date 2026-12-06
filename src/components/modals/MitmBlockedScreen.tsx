@@ -12,11 +12,9 @@ export function MitmBlockedScreen({ onReturnToEntry }: MitmBlockedScreenProps) {
   return (
     <main
       data-mitm-blocked="true"
-      className="relative isolate flex min-h-dvh flex-col overflow-hidden bg-canvas text-ink"
+      className="flex min-h-dvh flex-col bg-page-neutral text-text-primary"
     >
-      <div className="pulso-atmosphere -z-10" data-tone="quiet" aria-hidden="true" />
-
-      <header className="mx-auto w-full max-w-6xl px-5 py-5 sm:px-8 sm:py-7">
+      <header className="mx-auto w-full max-w-6xl px-5 py-5 sm:px-8 sm:py-6">
         <PulsoLogo variant="auto" size="sm" />
       </header>
 
@@ -24,27 +22,27 @@ export function MitmBlockedScreen({ onReturnToEntry }: MitmBlockedScreenProps) {
         <section
           role="alert"
           aria-labelledby="mitm-blocked-title"
-          className="w-full max-w-lg rounded-3xl border border-red-300 dark:border-red-500/40 bg-red-50/90 dark:bg-red-950/40 p-6 sm:p-8 text-center shadow-xl"
+          className="w-full max-w-[420px] rounded-xl border border-red-300 dark:border-red-800/60 bg-app-shell p-6 sm:p-7 text-center"
         >
-          <div className="mx-auto inline-flex h-14 w-14 items-center justify-center rounded-2xl bg-red-100 dark:bg-red-500/20 text-red-600 dark:text-red-300">
-            <ShieldAlert className="h-7 w-7" aria-hidden="true" />
+          <div className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-lg bg-destructive/10 text-destructive">
+            <ShieldAlert className="h-6 w-6" aria-hidden="true" />
           </div>
 
           <h1
             id="mitm-blocked-title"
-            className="type-title mt-5 text-red-950 dark:text-red-100"
+            className="mt-4 text-xl font-semibold text-destructive"
           >
             {t.e2ee.mitmBlockedTitle}
           </h1>
 
-          <p className="mt-3 text-sm leading-relaxed text-red-900/90 dark:text-red-200/90">
+          <p className="mt-2.5 text-sm leading-relaxed text-text-secondary">
             {t.e2ee.mitmBlockedBody}
           </p>
 
           <button
             type="button"
             onClick={onReturnToEntry}
-            className="mt-7 inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full bg-red-600 hover:bg-red-700 px-6 py-3 text-sm font-semibold text-white shadow-sm transition cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+            className="mt-6 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-destructive hover:brightness-95 px-4 py-2.5 text-sm font-medium text-white cursor-pointer"
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />
             <span>{t.e2ee.mitmBlockedAction}</span>

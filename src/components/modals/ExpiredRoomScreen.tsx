@@ -27,34 +27,36 @@ export function ExpiredRoomScreen({ reason, onReturnToEntry }: ExpiredRoomScreen
           : t.room.expiredBody;
 
   return (
-    <main className="relative isolate flex min-h-dvh flex-col overflow-hidden bg-canvas text-ink">
-      <div className="pulso-atmosphere -z-10" data-tone="quiet" aria-hidden="true" />
-
-      <header className="mx-auto w-full max-w-6xl px-5 py-5 sm:px-8 sm:py-7">
+    <main className="flex min-h-dvh flex-col bg-page-neutral text-text-primary">
+      <header className="mx-auto w-full max-w-6xl px-5 py-5 sm:px-8 sm:py-6">
         <PulsoLogo variant="auto" size="sm" />
       </header>
 
       <div className="flex flex-1 items-center justify-center px-5 pb-16 sm:px-8">
-        <section aria-labelledby="expired-room-title" className="w-full max-w-lg text-center">
+        <section
+          aria-labelledby="expired-room-title"
+          className="w-full max-w-[400px] rounded-xl border border-border-subtle bg-app-shell p-6 sm:p-7 text-center"
+        >
           <PulseLine
             variant="flatline"
-            className="mx-auto h-12 w-full max-w-xs text-ink-3/60 sm:h-14"
+            tone="muted"
+            className="mx-auto h-10 w-full max-w-[200px] text-text-secondary/60"
           />
 
           <h1
             id="expired-room-title"
-            className="type-title enter-materialize mt-10 text-ink"
+            className="enter-materialize mt-5 text-xl font-semibold text-text-primary"
             style={beat(520, 600)}
           >
             {t.room.expiredTitle}
           </h1>
-          <p className="type-lead enter-materialize mx-auto mt-4 max-w-md text-ink-2" style={beat(600)}>
+          <p className="enter-materialize mt-2.5 text-sm leading-relaxed text-text-secondary" style={beat(600)}>
             {bodyText}
           </p>
 
           <p
             role="status"
-            className="enter-materialize mx-auto mt-8 flex max-w-md items-start justify-center gap-2.5 border-y border-line py-4 text-left text-xs leading-relaxed text-ink-3"
+            className="enter-materialize mt-5 flex items-start gap-2.5 border-y border-border-subtle py-3 text-left text-xs leading-relaxed text-text-secondary"
             style={beat(660)}
           >
             <Eraser className="mt-px h-3.5 w-3.5 shrink-0" aria-hidden="true" />
@@ -64,7 +66,7 @@ export function ExpiredRoomScreen({ reason, onReturnToEntry }: ExpiredRoomScreen
           <button
             type="button"
             onClick={onReturnToEntry}
-            className="enter-materialize mt-8 inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full bg-ink px-6 py-3 text-sm font-semibold text-canvas shadow-[0_8px_24px_-12px_rgb(16_17_38/0.5)] hover:opacity-90 cursor-pointer"
+            className="enter-materialize mt-6 inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-accent-primary px-4 py-2.5 text-sm font-medium text-white hover:brightness-95 cursor-pointer"
             style={beat(720)}
           >
             <ArrowLeft className="h-4 w-4" aria-hidden="true" />

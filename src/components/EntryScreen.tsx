@@ -36,10 +36,10 @@ const beat = (delayMs: number, rise = 12, durMs = 600): CSSProperties =>
   ({ '--delay': `${delayMs}ms`, '--rise': `${rise}px`, '--dur': `${durMs}ms` }) as CSSProperties;
 
 const FIELD_CLASS =
-  'min-h-[44px] w-full rounded-2xl border border-line-strong bg-surface-2/70 text-ink placeholder:text-ink-3 transition-[border-color,background-color,box-shadow] duration-150 ease-out hover:border-ink-3/40 focus:border-accent focus:bg-surface focus:outline-none focus:ring-4 focus:ring-accent/12 disabled:opacity-60';
+  'min-h-[44px] w-full rounded-lg border border-border-subtle bg-input text-text-primary placeholder:text-text-secondary transition-colors focus:border-accent-primary focus:outline-none disabled:opacity-60';
 
 const CHROME_BUTTON_CLASS =
-  'min-h-[44px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-full border border-line bg-surface/70 backdrop-blur-md px-3.5 text-xs font-medium text-ink-2 hover:text-ink hover:border-line-strong cursor-pointer';
+  'min-h-[44px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-subtle bg-app-shell px-3 text-xs font-medium text-text-primary hover:bg-item-hover cursor-pointer';
 
 interface EntryScreenProps {
   status: ConnectionStatus;
@@ -134,28 +134,26 @@ export function EntryScreen({
   ];
 
   const modeCardClass = (selected: boolean, locked = false) =>
-    `group relative flex items-start gap-3 rounded-2xl border p-3.5 text-left transition-[border-color,background-color,box-shadow] duration-150 ease-out ${
+    `group relative flex items-start gap-3 rounded-lg border p-3 text-left transition-colors ${
       locked
-        ? 'border-line bg-surface-2/50 opacity-55 cursor-not-allowed'
+        ? 'border-border-subtle bg-surface-subtle opacity-55 cursor-not-allowed'
         : selected
-          ? 'border-accent bg-accent-soft shadow-[0_0_0_3px_var(--accent-soft)] cursor-pointer'
-          : 'border-line bg-surface hover:border-line-strong cursor-pointer'
+          ? 'border-accent-primary bg-surface-subtle cursor-pointer'
+          : 'border-border-subtle bg-app-shell hover:bg-item-hover cursor-pointer'
     }`;
 
   const radioClass =
-    'mt-0.5 h-4 w-4 shrink-0 appearance-none rounded-full border border-line-strong bg-surface transition-[border-color,border-width] duration-150 ease-out checked:border-[5px] checked:border-accent disabled:cursor-not-allowed cursor-pointer';
+    'mt-0.5 h-4 w-4 shrink-0 appearance-none rounded-full border border-border-subtle bg-input transition-[border-color,border-width] duration-150 ease-out checked:border-[5px] checked:border-accent-primary disabled:cursor-not-allowed cursor-pointer';
 
   return (
-    <main className="relative isolate min-h-dvh overflow-hidden bg-canvas text-ink">
-      <div className="pulso-atmosphere -z-10" aria-hidden="true" />
-
+    <main className="min-h-dvh bg-page-neutral text-text-primary">
       <div className="mx-auto flex min-h-dvh w-full max-w-6xl flex-col px-5 sm:px-8">
-        <header className="flex items-center justify-between gap-3 py-5 sm:py-7">
+        <header className="flex items-center justify-between gap-3 py-5 sm:py-6">
           <PulsoLogo variant="auto" size="sm" />
           <div className="flex items-center gap-2">
             <div className="relative inline-flex items-center">
               <Globe
-                className="pointer-events-none absolute left-3 z-10 h-3.5 w-3.5 text-ink-3"
+                className="pointer-events-none absolute left-3 z-10 h-3.5 w-3.5 text-text-secondary"
                 aria-hidden="true"
               />
               <select
@@ -181,44 +179,47 @@ export function EntryScreen({
               className={`${CHROME_BUTTON_CLASS} min-w-[44px] sm:min-w-0`}
             >
               {isDark ? (
-                <Sun className="h-3.5 w-3.5" aria-hidden="true" />
+                <Sun className="h-3.5 w-3.5 text-text-secondary" aria-hidden="true" />
               ) : (
-                <Moon className="h-3.5 w-3.5" aria-hidden="true" />
+                <Moon className="h-3.5 w-3.5 text-text-secondary" aria-hidden="true" />
               )}
               <span className="hidden sm:inline">{isDark ? t.theme.light : t.theme.dark}</span>
             </button>
           </div>
         </header>
 
-        <div className="grid flex-1 items-center gap-10 pb-10 pt-2 sm:pt-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,27rem)] lg:gap-20 lg:pb-16">
-          {/* Hero — the one place the signature is drawn. */}
+        <div className="grid flex-1 items-center gap-10 pb-10 pt-2 sm:pt-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,25rem)] lg:gap-20 lg:pb-16">
+          {/* Context column */}
           <section className="max-w-xl">
-            <PulseLine variant="draw" className="h-10 w-full max-w-sm sm:h-14" />
+            <PulseLine variant="draw" className="h-9 w-full max-w-[260px]" />
 
             <p
-              className="type-eyebrow enter-rise mt-6 text-accent-ink sm:mt-8"
+              className="enter-rise mt-5 text-[11px] font-semibold uppercase tracking-wider text-accent-primary sm:mt-6"
               style={beat(40, 8, 500)}
             >
               {t.brand.slogan}
             </p>
-            <h1 className="type-display enter-rise mt-4 text-ink" style={beat(80)}>
+            <h1
+              className="enter-rise mt-3 text-2xl sm:text-3xl font-semibold tracking-tight text-text-primary leading-tight"
+              style={beat(80)}
+            >
               {t.entry.title}
             </h1>
             <p
-              className="type-lead enter-rise mt-5 max-w-md text-ink-2"
+              className="enter-rise mt-3 max-w-md text-sm leading-relaxed text-text-secondary"
               style={beat(160, 10, 560)}
             >
               {t.entry.subtitle}
             </p>
 
-            <ul className="mt-8 hidden gap-3 sm:grid">
+            <ul className="mt-7 hidden gap-3 sm:grid">
               {guarantees.map(({ icon: Icon, label }, index) => (
                 <li
                   key={label}
-                  className="enter-rise flex items-center gap-3 text-sm text-ink-2"
+                  className="enter-rise flex items-center gap-3 text-sm text-text-secondary"
                   style={beat(240 + [0, 60, 100][index], 6, 500)}
                 >
-                  <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-line bg-surface/70 text-accent-ink">
+                  <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-border-subtle bg-app-shell text-text-secondary">
                     <Icon className="h-3.5 w-3.5" aria-hidden="true" />
                   </span>
                   <span>{label}</span>
@@ -229,14 +230,14 @@ export function EntryScreen({
 
           {/* Action panel */}
           <section
-            className="enter-rise w-full rounded-[28px] border border-line bg-surface p-5 shadow-(--shadow-panel) sm:p-7"
+            className="enter-rise w-full max-w-[400px] justify-self-center lg:justify-self-end rounded-xl border border-border-subtle bg-app-shell p-6 sm:p-7"
             style={beat(140, 8, 560)}
           >
             <form onSubmit={handleJoinSubmit} className="space-y-4" noValidate>
               <div>
                 <label
                   htmlFor="room-code-input"
-                  className="mb-2 block text-xs font-medium text-ink-2"
+                  className="mb-1.5 block text-xs font-medium text-text-secondary"
                 >
                   {t.entry.roomCodeLabel}
                 </label>
@@ -253,14 +254,14 @@ export function EntryScreen({
                   onBlur={() => setTouched(true)}
                   disabled={isConnecting}
                   aria-invalid={visibleError ? 'true' : 'false'}
-                  className={`${FIELD_CLASS} font-mono-tabular px-4 py-3 text-sm font-medium tracking-normal placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-xs aria-[invalid=true]:border-red-400`}
+                  className={`${FIELD_CLASS} font-mono-tabular px-3.5 py-2.5 text-sm font-medium tracking-normal placeholder:font-sans placeholder:font-normal placeholder:tracking-normal placeholder:text-xs aria-[invalid=true]:border-destructive`}
                 />
               </div>
 
               <div>
                 <label
                   htmlFor="display-name-input"
-                  className="mb-2 block text-xs font-medium text-ink-2"
+                  className="mb-1.5 block text-xs font-medium text-text-secondary"
                 >
                   {t.entry.displayNameLabel}
                 </label>
@@ -273,16 +274,16 @@ export function EntryScreen({
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   disabled={isConnecting}
-                  className={`${FIELD_CLASS} px-4 py-3 text-sm`}
+                  className={`${FIELD_CLASS} px-3.5 py-2.5 text-sm`}
                 />
               </div>
 
               {visibleError && (
                 <div
                   role="alert"
-                  className="enter-in flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-700 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-200"
+                  className="enter-in flex items-start gap-2.5 rounded-lg border border-red-300 bg-red-50 px-3 py-2.5 text-xs leading-relaxed text-red-800 dark:border-red-800/60 dark:bg-[#2E1619] dark:text-red-200"
                 >
-                  <AlertCircle className="mt-px h-4 w-4 shrink-0 text-red-500 dark:text-red-400" aria-hidden="true" />
+                  <AlertCircle className="mt-px h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
                   <span>{visibleError}</span>
                 </div>
               )}
@@ -290,7 +291,7 @@ export function EntryScreen({
               <button
                 type="submit"
                 disabled={isConnecting}
-                className="min-h-[48px] w-full inline-flex items-center justify-center gap-2.5 rounded-2xl bg-accent px-4 py-3 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgb(255_255_255/0.18),0_1px_2px_rgb(16_17_38/0.2),0_8px_20px_-8px_var(--accent)] hover:bg-accent-strong disabled:cursor-wait disabled:opacity-80 cursor-pointer"
+                className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-lg bg-accent-primary px-4 py-2.5 text-sm font-medium text-white hover:brightness-95 disabled:cursor-wait disabled:opacity-75 cursor-pointer"
               >
                 {isConnecting ? (
                   <>
@@ -303,14 +304,14 @@ export function EntryScreen({
               </button>
             </form>
 
-            <div className="my-6 flex items-center gap-3">
-              <span className="h-px flex-1 bg-line" aria-hidden="true" />
-              <span className="type-eyebrow text-ink-3">{t.entry.orDivider}</span>
-              <span className="h-px flex-1 bg-line" aria-hidden="true" />
+            <div className="my-5 flex items-center gap-3">
+              <span className="h-px flex-1 bg-border-subtle" aria-hidden="true" />
+              <span className="text-[11px] font-medium uppercase tracking-wider text-text-secondary">{t.entry.orDivider}</span>
+              <span className="h-px flex-1 bg-border-subtle" aria-hidden="true" />
             </div>
 
             <fieldset role="radiogroup" aria-labelledby="entry-mode-label" className="mb-3">
-              <legend id="entry-mode-label" className="mb-2 block text-xs font-medium text-ink-2">
+              <legend id="entry-mode-label" className="mb-2 block text-xs font-medium text-text-secondary">
                 {t.entry.modeLabel}
               </legend>
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -327,10 +328,10 @@ export function EntryScreen({
                     className={radioClass}
                   />
                   <span className="min-w-0">
-                    <span id="mode-normal-title" className="block text-[13px] font-semibold text-ink">
+                    <span id="mode-normal-title" className="block text-[13px] font-medium text-text-primary">
                       {t.entry.normalMode}
                     </span>
-                    <span id="mode-normal-desc" className="mt-1 block text-[11.5px] leading-snug text-ink-2">
+                    <span id="mode-normal-desc" className="mt-1 block text-[11.5px] leading-snug text-text-secondary">
                       {t.entry.normalModeDescription}
                     </span>
                   </span>
@@ -351,12 +352,12 @@ export function EntryScreen({
                   <span className="min-w-0">
                     <span
                       id="mode-tor-title"
-                      className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-ink"
+                      className="inline-flex items-center gap-1.5 text-[13px] font-medium text-text-primary"
                     >
-                      <Shield className="h-3 w-3 text-accent-ink" aria-hidden="true" />
+                      <Shield className="h-3.5 w-3.5 text-accent-primary" aria-hidden="true" />
                       <span>{t.entry.torMode}</span>
                     </span>
-                    <span id="mode-tor-desc" className="mt-1 block text-[11.5px] leading-snug text-ink-2">
+                    <span id="mode-tor-desc" className="mt-1 block text-[11.5px] leading-snug text-text-secondary">
                       {t.entry.torModeDescription}
                     </span>
                   </span>
@@ -368,7 +369,7 @@ export function EntryScreen({
               <div
                 role="status"
                 aria-live="polite"
-                className="enter-in mb-3 rounded-2xl border border-amber-200 bg-amber-50/80 p-3.5 text-left dark:border-amber-400/20 dark:bg-amber-400/[0.07]"
+                className="enter-in mb-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-left dark:border-amber-700/60 dark:bg-[#2A2215]"
               >
                 <div className="flex items-start gap-2.5">
                   <Terminal className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
@@ -376,10 +377,10 @@ export function EntryScreen({
                     <p className="text-xs font-semibold text-amber-950 dark:text-amber-100">
                       {t.entry.torLauncherRequiredTitle}
                     </p>
-                    <p className="text-xs leading-relaxed text-amber-900/90 dark:text-amber-200/85">
+                    <p className="text-xs leading-relaxed text-amber-900 dark:text-amber-200">
                       {t.entry.torLauncherRequiredBody}
                     </p>
-                    <code className="font-mono-tabular block select-all rounded-xl bg-[#0d0e1a] px-3 py-2 text-xs text-slate-100">
+                    <code className="font-mono-tabular block select-all rounded-lg bg-[#111B21] px-3 py-2 text-xs text-[#E9EDEF]">
                       {t.entry.torLauncherCommand}
                     </code>
                   </div>
@@ -389,35 +390,35 @@ export function EntryScreen({
 
             {isTorRuntime && (
               <div className="mb-3 space-y-2 text-left">
-                <p className="flex items-center gap-1.5 text-[11.5px] font-medium text-ink-2">
-                  <Shield className="h-3.5 w-3.5 shrink-0 text-accent-ink" aria-hidden="true" />
+                <p className="flex items-center gap-1.5 text-[11.5px] font-medium text-text-secondary">
+                  <Shield className="h-3.5 w-3.5 shrink-0 text-accent-primary" aria-hidden="true" />
                   <span>{t.entry.torRuntimeLockedNotice}</span>
                 </p>
                 {torStatus === 'error' ? (
                   <div
                     role="alert"
-                    className="enter-in flex items-start gap-2.5 rounded-2xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs text-red-700 dark:border-red-500/25 dark:bg-red-500/10 dark:text-red-200"
+                    className="enter-in flex items-start gap-2.5 rounded-lg border border-red-300 bg-red-50 px-3 py-2.5 text-xs text-red-800 dark:border-red-800/60 dark:bg-[#2E1619] dark:text-red-200"
                   >
-                    <AlertCircle className="mt-px h-4 w-4 shrink-0 text-red-500 dark:text-red-400" aria-hidden="true" />
+                    <AlertCircle className="mt-px h-4 w-4 shrink-0 text-destructive" aria-hidden="true" />
                     <span>{t.entry.torStatusError}</span>
                   </div>
                 ) : (
                   <div
                     role="status"
                     aria-live="polite"
-                    className="flex items-start gap-2.5 rounded-2xl border border-line bg-accent-soft px-3.5 py-3 text-xs text-ink"
+                    className="flex items-start gap-2.5 rounded-lg border border-border-subtle bg-surface-subtle px-3 py-2.5 text-xs text-text-primary"
                   >
                     {torStatus === 'ready' ? (
-                      <CheckCircle2 className="mt-px h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      <CheckCircle2 className="mt-px h-4 w-4 shrink-0 text-accent-primary" aria-hidden="true" />
                     ) : (
-                      <Loader2 className="mt-px h-4 w-4 shrink-0 animate-spin text-accent-ink" aria-hidden="true" />
+                      <Loader2 className="mt-px h-4 w-4 shrink-0 animate-spin text-accent-primary" aria-hidden="true" />
                     )}
                     <div className="min-w-0 space-y-1">
                       <p className="font-medium">
                         {torStatus === 'ready' ? t.entry.torStatusReady : t.entry.torStatusBootstrapping}
                       </p>
                       {torStatus === 'ready' && runtimeInfo.onionAddress && (
-                        <p className="font-mono-tabular break-all text-[11px] text-ink-2">
+                        <p className="font-mono-tabular break-all text-[11px] text-text-secondary">
                           {runtimeInfo.onionAddress}
                         </p>
                       )}
@@ -431,9 +432,9 @@ export function EntryScreen({
               type="button"
               onClick={handleCreateClick}
               disabled={isCreateDisabled}
-              className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-line-strong bg-surface px-4 py-3 text-sm font-semibold text-ink hover:border-ink-3/50 hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+              className="min-h-[44px] w-full inline-flex items-center justify-center gap-2 rounded-lg border border-border-subtle bg-transparent px-4 py-2.5 text-sm font-medium text-text-primary hover:bg-item-hover disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
             >
-              <Plus className="h-4 w-4 text-accent-ink" aria-hidden="true" />
+              <Plus className="h-4 w-4 text-accent-primary" aria-hidden="true" />
               <span>{t.entry.createButton}</span>
             </button>
           </section>

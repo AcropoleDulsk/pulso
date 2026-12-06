@@ -64,11 +64,11 @@ export function ScreenShield({ enabled, overlay, children }: ScreenShieldProps) 
         <div
           role="status"
           aria-live="polite"
-          className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-950/75 dark:bg-[#0D0E17]/85 backdrop-blur-md px-6 text-center select-none"
+          className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-[#111B21]/80 dark:bg-[#0B141A]/85 backdrop-blur-md px-6 text-center select-none"
         >
           <span
             aria-hidden="true"
-            className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[#5B3DF5]/20 border border-[#5B3DF5]/40 text-indigo-200"
+            className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-accent-primary/15 border border-accent-primary/35 text-[#E9EDEF]"
           >
             <EyeOff className="h-6 w-6" />
           </span>
