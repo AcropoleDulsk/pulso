@@ -127,6 +127,28 @@ describe('canonical SVG icon sources', () => {
       expect(svg).not.toMatch(/drop-shadow|feGaussianBlur|feDropShadow/i);
     },
   );
+
+  it('derives CANONICAL_PULSE_PATH directly from PULSE_POINTS via build_pulse_svg_path', () => {
+    const out = execFileSync(
+      'python3',
+      [
+        '-c',
+        [
+          'import importlib.util, sys',
+          'spec = importlib.util.spec_from_file_location("gen", sys.argv[1])',
+          'mod = importlib.util.module_from_spec(spec)',
+          'spec.loader.exec_module(mod)',
+          'assert mod.build_pulse_svg_path(mod.PULSE_POINTS) == mod.CANONICAL_PULSE_PATH',
+          'assert mod.build_pulse_svg_path(((0.0, 10.0), (5.0, 10.0), (8.5, 12.25))) == "M0 10H5L8.5 12.25"',
+          'print(mod.CANONICAL_PULSE_PATH)',
+        ].join('; '),
+        GENERATOR_SCRIPT,
+      ],
+      { encoding: 'utf8', env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } },
+    ).trim();
+
+    expect(out).toBe(CANONICAL_PULSE_PATH);
+  });
 });
 
 describe('scripts/generate-icons.py reproducible asset generation', () => {

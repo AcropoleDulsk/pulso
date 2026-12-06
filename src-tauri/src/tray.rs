@@ -40,11 +40,12 @@ where
         .items(&[&open_item, &show_item, &quit_item])
         .build()?;
 
-    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+    TrayIconBuilder::with_id(TRAY_ID)
         .tooltip(product_name)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .icon(tray_icon())
+        .icon_as_template(TRAY_ICON_AS_TEMPLATE)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             TRAY_MENU_OPEN_ROOM => on_open_room(app),
             TRAY_MENU_SHOW_PANEL => {
@@ -69,14 +70,8 @@ where
                     let _ = window.set_focus();
                 }
             }
-        });
-
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.icon_as_template(true);
-    }
-
-    builder.build(app)?;
+        })
+        .build(app)?;
     Ok(())
 }
 
