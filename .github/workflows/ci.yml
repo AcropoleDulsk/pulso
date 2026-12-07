@@ -34,6 +34,12 @@ jobs:
       - name: Build frontend and server
         run: npm run build
 
+      - name: Install Python Pillow for icon generator tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-pil
+          python3 -c "import PIL"
+
       - name: Run Vitest suite
         run: npx vitest run --exclude src/media/mediaE2eePerformance.test.ts
 

@@ -8,7 +8,7 @@
 
 [![Licencia: MIT](https://img.shields.io/badge/Licencia-MIT-5B3DF5.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![E2EE](https://img.shields.io/badge/E2EE-ECDH%20P--256%20%2B%20AES--256--GCM-0EA5E9)](#seguridad-privacidad-y-modelo-de-amenazas)
+[![E2EE](https://img.shields.io/badge/E2EE-P256--MLKEM1024%20%2B%20AES--256--GCM-0EA5E9)](#algoritmos-criptográficos-y-e2ee-poscuántica)
 [![Tor](https://img.shields.io/badge/Tor-Onion%20v3%20%2B%20lyrebird-7D4698?logo=torproject&logoColor=white)](./docs/tor-mode.md)
 [![Idiomas](https://img.shields.io/badge/Idiomas-EN%20%7C%20PT--BR%20%7C%20ES%20%7C%20%E4%B8%AD%E6%96%87-1E293B)](#idiomas)
 
@@ -23,19 +23,70 @@
 
 ---
 
-**PULSO** es una aplicación de código abierto para comunicación efímera 1:1 diseñada para conversaciones sensibles. Dos participantes (**Anfitrión** e **Invitado**) se reúnen en una **Sala** aislada en RAM identificada por un **Código de Sala** (`XXXX-XXXX`), con cifrado de extremo a extremo nativo del navegador, **Videollamada** opcional en **Modo Normal** o **Modo Tor** solo de texto publicado directamente como servicio Onion v3 (`.onion`).
+**PULSO** es una aplicación de código abierto para comunicación efímera 1:1 diseñada para conversaciones sensibles. Dos participantes (**Anfitrión** e **Invitado**) se reúnen en una **Sala** aislada estrictamente en RAM identificada por un **Código de Sala** (`XXXX-XXXX`), protegida con cifrado de extremo a extremo híbrido poscuántico (`P256-MLKEM1024` + `AES-256-GCM`), verificación mutua obligatoria del **Código SAS**, **Videollamada** opcional cifrada en la aplicación en **Modo Normal** o **Modo Tor** solo de texto publicado directamente como servicio Onion v3 (`.onion`).
+
+---
+
+## Capturas de Pantalla
+
+<p align="center">
+  <img src="./docs/design/screenshot-home.png" alt="Pantalla inicial de PULSO mostrando creación e ingreso a Sala y selección entre Modo Normal y Modo Tor" width="88%" />
+</p>
+<p align="center"><em>Pantalla inicial — crea o únete a una Sala efímera en RAM mediante Modo Normal o Modo Tor.</em></p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/design/screenshot-room.png" alt="Sala de PULSO verificada con P256-MLKEM1024, Mensajes Efímeros y Contador de Inactividad" />
+      <br />
+      <em>Sala verificada con <code>P256-MLKEM1024</code>, <strong>Mensajes Efímeros</strong> y <strong>Contador de Inactividad</strong>.</em>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/design/screenshot-video-call.png" alt="Videollamada en PULSO con E2EE de medios activa mediante RTCRtpScriptTransform y DTLS-SRTP" />
+      <br />
+      <em><strong>Videollamada</strong> con E2EE de medios en Web Worker (<code>RTCRtpScriptTransform</code> + <code>AES-256-GCM</code>) y verificación DTLS-SRTP.</em>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Características Principales
 
-- **Sin cuentas y sin persistencia:** sin registro, sin base de datos y sin historial en disco. Cada **Sala** vive únicamente en RAM y se autodestruye al agotarse el **Contador de Inactividad** o al salir el **Anfitrión**.
-- **E2EE en el navegador + verificación SAS:** intercambio de claves mediante `ECDH P-256` y `AES-256-GCM` (Web Crypto API), reforzado con un secreto opcional en el fragmento `#k=` de la URL (nunca enviado al servidor) y modal de verificación SAS.
+- **Sin cuentas, sin persistencia y efímero por diseño:** sin registro, sin base de datos y sin historial en disco. Cada **Sala**, sus **Mensajes Efímeros** y las claves de sesión viven únicamente en RAM y se autodestruyen al agotarse el **Contador de Inactividad** (1 hora por defecto) o al salir el **Anfitrión**.
+- **E2EE híbrido poscuántico (`P256-MLKEM1024`) + Hard Gate SAS:** negociación de claves en 1 RTT entre navegadores combinando **`ECDH P-256`** + **`ML-KEM-1024`** (NIST FIPS 203 Categoría 5 vía `@noble/post-quantum`), combinador y KDF **`SHA-384` / `HKDF-SHA384`** (NIST SP 800-227) y **`AES-256-GCM`**, vinculado al secreto obligatorio del enlace (`#k=`, nunca enviado al servidor) y a la confirmación bilateral del **Código SAS** antes de habilitar mensajes o video.
+- **E2EE *fail-closed* en Videollamada (`RTCRtpScriptTransform`):** en **Modo Normal**, audio, cámara y pantalla compartida se cifran fotograma a fotograma dentro de un Dedicated Web Worker mediante `RTCRtpScriptTransform` + `AES-256-GCM` sobre DTLS-SRTP, con señalización WebRTC cifrada y verificación activa del certificado DTLS tras el *handshake*. Los navegadores sin `RTCRtpScriptTransform` se bloquean sin degradación silenciosa.
 - **Dos modos de operación:**
   - **Modo Normal:** **Mensajes Efímeros** cifrados más **Videollamada** P2P opcional mediante WebRTC (audio, cámara, compartir pantalla y diseños flexibles) con STUN/TURN configurable.
   - **Modo Tor:** publica la **Sala** directamente como un Onion Service v3 en RAM (`ADD_ONION NEW:ED25519-V3 Flags=DiscardPK`) usando un daemon C-Tor integrado y `lyrebird` (`Snowflake`, `obfs4`, `webtunnel`, `meek_lite`). La **Videollamada** se bloquea estrictamente para evitar fugas de IP por WebRTC.
-- **Protección antivigilancia:** cortina de desenfoque al perder foco, bloqueo de impresión, marca de agua opcional, hashing HMAC-SHA256 rotativo en RAM (cero logs de IP en texto claro) y política cero *phone-home*.
+- **Protección antivigilancia:** cortina de desenfoque al perder foco, bloqueo de impresión/PDF, marca de agua opcional, hashing `HMAC-SHA256` rotativo en RAM (cero logs de IP en texto claro) y política cero *phone-home*.
 - **Multilingüe y con temas:** interfaz en `Español`, `English`, `Português (Brasil)` y `简体中文`, con tema claro y oscuro.
+
+---
+
+## Algoritmos Criptográficos y E2EE Poscuántica
+
+PULSO aplica defensa en profundidad sin degradación silenciosa a modos sin cifrar (`WS_PROTOCOL_VERSION = 2`, suite `P256-MLKEM1024`). Consulta [docs/SECURITY.md](./docs/SECURITY.md) para la especificación completa.
+
+| Capa | Algoritmos y Primitivas | Garantías de Seguridad |
+| :--- | :--- | :--- |
+| **Autorización de Ingreso (*Server-Blind*)** | `#k=` CSPRNG de 256 bits · `HKDF-SHA256` · `challengeNonce` (256 bits, 15s) · `HMAC-SHA256` | El servidor solo recibe `joinAuthKey`; el secreto `#k=` nunca abandona el hash del cliente y se limpia de la URL mediante `history.replaceState`. |
+| **Acuerdo de Claves (Chat y Señalización)** | **`ECDH P-256`** (`extractable: false`) + **`ML-KEM-1024`** (NIST FIPS 203 Categoría 5, TS puro, sin WASM) | Intercambio híbrido PQ/T en 1 RTT; compatible con `CSP` estricta y el nivel *Safer* de Tor Browser sin WebAssembly. |
+| **Combinador, KDF y Transcript** | **NIST SP 800-227 / CFRG** · **`SHA-384`** · **`HKDF-SHA384`** · **`HMAC-SHA384`** | Resistencia poscuántica a colisiones de 128 bits; claves ligadas a `transcript_v2` con `key_confirm` bilateral y re-key PQ/T autenticado en reconexiones de 30s. |
+| **Chat Efímero y Señalización WebRTC** | **`AES-256-GCM`** (IV de 96 bits, tope `2^31 - 1` op/época) · `seq` monotónico + `AAD` | Claves separadas por dirección (`host-to-guest` / `guest-to-host`) y dominio (`text` / `signal`); SDP, ICE y fingerprints DTLS ocultos al servidor. |
+| **Autenticación Mutua (Hard Gate SAS)** | **`HKDF-SHA384`** (48 bits, 12 dígitos hex `XXXX-XXXX-XXXX`) + **`HMAC-SHA384`** (`sas_confirm`) | El envío de **Mensajes Efímeros** y la **Videollamada** permanecen bloqueados hasta confirmar ambos el **Código SAS**; el rechazo purga claves y activa `mitm_blocked`. |
+| **Fotogramas de Videollamada** | **`RTCRtpScriptTransform`** (Dedicated Web Worker) · **`AES-256-GCM`** · **`HKDF-SHA384`** | 4 claves independientes de medios + `mediaSalt` de 12 bytes por `(callId, keyGeneration)`, trailer estilo RFC 9605 de 24 bytes (`VP8`, `VP9`, `Opus`, `AV1`, `H.264`) y ventana anti-replay de 128 fotogramas. |
+| **Transporte y Verificación DTLS** | **DTLS-SRTP** · `a=fingerprint:sha-256` (RFC 8122/8827) · chequeo activo `RTCDtlsTransport` | Rechaza SDES/MD5/SHA-1; valida el digest `SHA-256` del certificado remoto tras el *handshake*; el audio y video siguen cifrados incluso sobre servidores TURN no confiables. |
+
+---
+
+## Ciclo Efímero de la Información y Cero Rastro
+
+Toda la información en PULSO está diseñada para desaparecer limpiamente al terminar la conversación:
+
+- **Estado en RAM y autodestrucción:** sin cuentas, sin base de datos y sin historial en disco. Cada **Sala** está regida por un **Contador de Inactividad** visible (`3600000 ms` / 1 hora por defecto) y un TTL máximo de 24 horas; al expirar, salir el **Anfitrión** o rechazarse el SAS, todos los **Mensajes Efímeros** y credenciales (`joinAuthKey`, `sessionToken` de un solo uso de 256 bits) se purgan al instante.
+- **Higiene de memoria en el navegador:** inmediatamente tras leer `#k=`, `history.replaceState` elimina el código y el secreto de la barra de direcciones. Los buffers temporales de claves y texto (`mlkemDk`, `mlkemSeed`, `mlkemSs`, `ecdhBytes`, `ssHybrid`, `mediaSalt` y bloques cifrados) se sobrescriben con `.fill(0)` en bloques `finally`, el **Invitado** descarta `#k=` tras completar `Epoch 0`, y finalizar una **Videollamada** ejecuta `worker.terminate()`. *(Nota transparente según [docs/SECURITY.md](./docs/SECURITY.md): el recolector de basura de JavaScript puede retener copias transitorias en memoria no privilegiada del navegador antes de recolectarlas.)*
+- **Cero logs de IP y artefactos Tor efímeros:** el registro HTTP de `Fastify` está desactivado (`logger: false`), el limitador aplica `HMAC-SHA256` con clave rotativa cada hora en RAM, y **Modo Tor** publica un servicio `ADD_ONION NEW:ED25519-V3 Flags=DiscardPK` usando un directorio `0700` en `os.tmpdir()` (`pulso-tor-*`) eliminado al iniciar y al cerrar (incluyendo **Cerrar y purgar rastro** en la bandeja).
 
 ---
 
@@ -127,10 +178,10 @@ npm run start:tor
 
 ### 4. Cómo Usar una Sala
 
-1. **Crear una Sala:** abre la interfaz web (o deja que la app de escritorio abra `127.0.0.1`), escribe un nombre temporal opcional, elige **Modo Normal** o **Modo Tor** (bloqueado automáticamente en **PULSO Tor**) y haz clic en **Crear Sala**.
-2. **Invitar al Invitado:** comparte el **Código de Sala** (`XXXX-XXXX`), el enlace completo (`/?room=XXXX-XXXX#k=...` — el secreto `#k=` permanece solo en el cliente) o la dirección `.onion` (en **Modo Tor**, abierta en Tor Browser).
-3. **Verificar el cifrado:** abre el diálogo SAS y compara el código corto con el otro participante por un canal externo confiable.
-4. **Conversar y purgar:** intercambia **Mensajes Efímeros** cifrados (e inicia una **Videollamada** en **Modo Normal** tras previsualizar cámara/micrófono). La actividad reinicia el **Contador de Inactividad**; al salir, usar **Cerrar y purgar rastro** o agotarse el contador, la **Sala** se elimina de la RAM y se purgan los archivos temporales.
+1. **Crear una Sala:** abre la interfaz web (o deja que la app de escritorio abra `127.0.0.1`), escribe un nombre temporal opcional, elige **Modo Normal** o **Modo Tor** (bloqueado automáticamente en **PULSO Tor**) y haz clic en **Crear nueva sala**.
+2. **Invitar al Invitado:** comparte el enlace completo (`/?room=XXXX-XXXX#k=...`) o invitación compacta (`XXXX-XXXX.<secreto>`) por un canal seguro — el secreto `#k=` es obligatorio (`invalid_invite` rechaza códigos sin secreto) y nunca sale del cliente. En **Modo Tor**, comparte la invitación `.onion` para abrirla en Tor Browser.
+3. **Confirmar el Código SAS (Hard Gate):** ambos participantes comparan el **Código SAS** de 12 caracteres por un canal independiente y pulsan **Códigos iguales**. Los **Mensajes Efímeros** y la **Videollamada** permanecen bloqueados hasta la confirmación mutua.
+4. **Conversar y purgar:** intercambia **Mensajes Efímeros** cifrados con `P256-MLKEM1024` (e inicia una **Videollamada** con E2EE aislada en Web Worker vía `RTCRtpScriptTransform` en **Modo Normal** tras previsualizar cámara/micrófono). La actividad reinicia el **Contador de Inactividad**; al salir, usar **Cerrar y purgar rastro** o agotarse el contador, la **Sala** se elimina de la RAM y se purgan los archivos temporales.
 
 ---
 
@@ -159,7 +210,7 @@ npm run start:tor
 └── fly.toml              # Configuración 1-clic para Fly.io
 ```
 
-**Stack:** TypeScript · React 19 · Vite 6 · Tailwind CSS 4 · Fastify 5 · `@fastify/websocket` · Web Crypto API · WebRTC · C-Tor + `lyrebird` · `cloudflared` · Tauri v2 · Node.js 22 LTS SEA · Docker Distroless · Caddy · `coturn` · Vitest · Playwright.
+**Stack:** TypeScript · React 19 · Vite 6 · Tailwind CSS 4 · Fastify 5 · `@fastify/websocket` · Web Crypto API · `@noble/post-quantum` (`ML-KEM-1024`) · WebRTC (`RTCRtpScriptTransform`) · C-Tor + `lyrebird` · `cloudflared` · Tauri v2 · Node.js 22 LTS SEA · Docker Distroless · Caddy · `coturn` · Vitest · Playwright.
 
 ---
 
