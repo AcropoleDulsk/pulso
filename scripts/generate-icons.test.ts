@@ -27,8 +27,7 @@ function paethPredictor(a: number, b: number, c: number): number {
   return c;
 }
 
-function decodeRgbaPng(filePath: string): DecodedPng {
-  const buf = fs.readFileSync(filePath);
+function decodeRgbaPngBuffer(buf: Buffer): DecodedPng {
   const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   expect(buf.subarray(0, 8).equals(pngSig)).toBe(true);
 
@@ -85,6 +84,50 @@ function decodeRgbaPng(filePath: string): DecodedPng {
   return { width, height, colorType, pixels };
 }
 
+function decodeRgbaPng(filePath: string): DecodedPng {
+  return decodeRgbaPngBuffer(fs.readFileSync(filePath));
+}
+
+const EXPECTED_ICNS_ENTRIES: ReadonlyArray<[string, number]> = [
+  ['icp4', 16],
+  ['ic11', 32],
+  ['icp5', 32],
+  ['ic12', 64],
+  ['ic07', 128],
+  ['ic13', 256],
+  ['ic08', 256],
+  ['ic14', 512],
+  ['ic09', 512],
+  ['ic10', 1024],
+];
+
+function parseIcnsChunks(filePath: string): Map<string, Buffer> {
+  const buf = fs.readFileSync(filePath);
+  expect(buf.subarray(0, 4).toString('ascii')).toBe('icns');
+  expect(buf.readUInt32BE(4)).toBe(buf.length);
+
+  const chunks = new Map<string, Buffer>();
+  let offset = 8;
+  while (offset < buf.length) {
+    const ostype = buf.subarray(offset, offset + 4).toString('ascii');
+    const chunkLen = buf.readUInt32BE(offset + 4);
+    expect(chunkLen).toBeGreaterThanOrEqual(8);
+    expect(offset + chunkLen).toBeLessThanOrEqual(buf.length);
+    chunks.set(ostype, buf.subarray(offset + 8, offset + chunkLen));
+    offset += chunkLen;
+  }
+  return chunks;
+}
+
+function hasPythonPillow(): boolean {
+  try {
+    execFileSync('python3', ['-c', 'import PIL'], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getPixel(png: DecodedPng, x: number, y: number): [number, number, number, number] {
   const idx = (y * png.width + x) * 4;
   return [png.pixels[idx], png.pixels[idx + 1], png.pixels[idx + 2], png.pixels[idx + 3]];
@@ -135,11 +178,13 @@ describe('canonical SVG icon sources', () => {
         '-c',
         [
           'import importlib.util, sys',
+          'sys.modules["PIL"] = None',
           'spec = importlib.util.spec_from_file_location("gen", sys.argv[1])',
           'mod = importlib.util.module_from_spec(spec)',
           'spec.loader.exec_module(mod)',
           'assert mod.build_pulse_svg_path(mod.PULSE_POINTS) == mod.CANONICAL_PULSE_PATH',
           'assert mod.build_pulse_svg_path(((0.0, 10.0), (5.0, 10.0), (8.5, 12.25))) == "M0 10H5L8.5 12.25"',
+          'assert mod.CANONICAL_PULSE_PATH in mod.build_canonical_svg()',
           'print(mod.CANONICAL_PULSE_PATH)',
         ].join('; '),
         GENERATOR_SCRIPT,
@@ -152,7 +197,11 @@ describe('canonical SVG icon sources', () => {
 });
 
 describe('scripts/generate-icons.py reproducible asset generation', () => {
-  it('generates all desktop, tray, and favicon assets into --output-root cleanly', () => {
+  const shouldSkipRasterGen = !hasPythonPillow() && !process.env.CI;
+
+  it.skipIf(shouldSkipRasterGen)(
+    'generates all desktop, tray, and favicon assets into --output-root cleanly',
+    () => {
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pulso-icons-test-'));
     try {
       execFileSync('python3', [GENERATOR_SCRIPT, '--output-root', tmpRoot], {
@@ -235,31 +284,44 @@ describe('scripts/generate-icons.py reproducible asset generation', () => {
       // Apple ICNS contains all 10 iconset sizes up to 1024x1024 and macOS safe margin
       const icnsPath = path.join(tmpRoot, 'src-tauri/icons/icon.icns');
       expect(fs.existsSync(icnsPath)).toBe(true);
-      const unpackedIconset = path.join(tmpRoot, 'unpacked.iconset');
-      execFileSync('/usr/bin/iconutil', ['-c', 'iconset', icnsPath, '-o', unpackedIconset], {
-        stdio: 'pipe',
-      });
-      const expectedIconsetFiles = [
-        'icon_16x16.png',
-        'icon_16x16@2x.png',
-        'icon_32x32.png',
-        'icon_32x32@2x.png',
-        'icon_128x128.png',
-        'icon_128x128@2x.png',
-        'icon_256x256.png',
-        'icon_256x256@2x.png',
-        'icon_512x512.png',
-        'icon_512x512@2x.png',
-      ];
-      for (const name of expectedIconsetFiles) {
-        expect(fs.existsSync(path.join(unpackedIconset, name))).toBe(true);
-      }
-      const mac1024 = decodeRgbaPng(path.join(unpackedIconset, 'icon_512x512@2x.png'));
+      const icnsChunks = parseIcnsChunks(icnsPath);
+      expect(icnsChunks.has('ic10')).toBe(true);
+      const mac1024 = decodeRgbaPngBuffer(icnsChunks.get('ic10')!);
       expect(mac1024.width).toBe(1024);
       expect(mac1024.height).toBe(1024);
       // ~100px safe margin on macOS icon
       expect(getPixel(mac1024, 50, 512)[3]).toBe(0);
       expect(getPixel(mac1024, 512, 150)).toEqual([17, 27, 33, 255]);
+
+      if (fs.existsSync('/usr/bin/iconutil')) {
+        const unpackedIconset = path.join(tmpRoot, 'unpacked.iconset');
+        execFileSync('/usr/bin/iconutil', ['-c', 'iconset', icnsPath, '-o', unpackedIconset], {
+          stdio: 'pipe',
+        });
+        const expectedIconsetFiles = [
+          'icon_16x16.png',
+          'icon_16x16@2x.png',
+          'icon_32x32.png',
+          'icon_32x32@2x.png',
+          'icon_128x128.png',
+          'icon_128x128@2x.png',
+          'icon_256x256.png',
+          'icon_256x256@2x.png',
+          'icon_512x512.png',
+          'icon_512x512@2x.png',
+        ];
+        for (const name of expectedIconsetFiles) {
+          expect(fs.existsSync(path.join(unpackedIconset, name))).toBe(true);
+        }
+      } else {
+        for (const [ostype, expectedSize] of EXPECTED_ICNS_ENTRIES) {
+          const chunk = icnsChunks.get(ostype);
+          expect(chunk, `Missing ICNS chunk ${ostype}`).toBeDefined();
+          const png = decodeRgbaPngBuffer(chunk!);
+          expect(png.width).toBe(expectedSize);
+          expect(png.height).toBe(expectedSize);
+        }
+      }
 
       // Temp iconset directory must not remain in src-tauri/icons/
       const iconDirEntries = fs.readdirSync(path.join(tmpRoot, 'src-tauri/icons'));
@@ -293,6 +355,15 @@ describe('scripts/generate-icons.py reproducible asset generation', () => {
     expect(decodeRgbaPng(path.join(REPO_ROOT, 'src-tauri/icons/tray-color.png')).width).toBe(44);
     expect(decodeRgbaPng(path.join(REPO_ROOT, 'public/favicon-32x32.png')).width).toBe(32);
     expect(parseIcoDimensions(path.join(REPO_ROOT, 'src-tauri/icons/icon.ico')).length).toBe(7);
+
+    const committedIcns = parseIcnsChunks(path.join(REPO_ROOT, 'src-tauri/icons/icon.icns'));
+    for (const [ostype, expectedSize] of EXPECTED_ICNS_ENTRIES) {
+      const chunk = committedIcns.get(ostype);
+      expect(chunk, `Missing committed ICNS chunk ${ostype}`).toBeDefined();
+      const decoded = decodeRgbaPngBuffer(chunk!);
+      expect(decoded.width).toBe(expectedSize);
+      expect(decoded.height).toBe(expectedSize);
+    }
 
     // Ensure placeholders are gone (no #111B21-free gradient pixels at top-center)
     const committed512 = decodeRgbaPng(path.join(REPO_ROOT, 'src-tauri/icons/icon.png'));

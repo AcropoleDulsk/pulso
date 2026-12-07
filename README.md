@@ -8,7 +8,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-5B3DF5.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![E2EE](https://img.shields.io/badge/E2EE-ECDH%20P--256%20%2B%20AES--256--GCM-0EA5E9)](#security-privacy--threat-model)
+[![E2EE](https://img.shields.io/badge/E2EE-P256--MLKEM1024%20%2B%20AES--256--GCM-0EA5E9)](#cryptographic-algorithms--pqc-e2ee)
 [![Tor](https://img.shields.io/badge/Tor-Onion%20v3%20%2B%20lyrebird-7D4698?logo=torproject&logoColor=white)](./docs/tor-mode.md)
 [![Languages](https://img.shields.io/badge/Languages-EN%20%7C%20PT--BR%20%7C%20ES%20%7C%20%E4%B8%AD%E6%96%87-1E293B)](#languages)
 
@@ -23,19 +23,70 @@
 
 ---
 
-**PULSO** is an open-source ephemeral 1:1 communication application designed for privacy-critical conversations. Two participants (**Host** and **Guest**) meet inside an isolated, RAM-only **Room** identified by a short Room Code (`XXXX-XXXX`), with browser-native end-to-end encryption, optional WebRTC video calling in **Normal Mode**, or text-only **Tor Mode** published directly as an ephemeral v3 `.onion` service.
+**PULSO** is an open-source ephemeral 1:1 communication application designed for privacy-critical conversations. Two participants (**Host** and **Guest**) meet inside an isolated, strictly RAM-only **Room** identified by a short **Room Code** (`XXXX-XXXX`), protected by hybrid post-quantum end-to-end encryption (`P256-MLKEM1024` + `AES-256-GCM`), mandatory mutual **SAS Code** verification, optional application-encrypted WebRTC **Video Call** in **Normal Mode**, or text-only **Tor Mode** published directly as an ephemeral v3 `.onion` service.
+
+---
+
+## Screenshots
+
+<p align="center">
+  <img src="./docs/design/screenshot-home.png" alt="PULSO entry screen showing Room creation, invite input, and Normal/Tor mode selection" width="88%" />
+</p>
+<p align="center"><em>Entry screen — create or join a RAM-only Room via Normal Mode or Tor Mode.</em></p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/design/screenshot-room.png" alt="PULSO verified P256-MLKEM1024 ephemeral chat room with Inactivity Countdown" />
+      <br />
+      <em>Verified P256-MLKEM1024 Room with Ephemeral Messages and Inactivity Countdown.</em>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/design/screenshot-video-call.png" alt="PULSO Video Call with active Media E2EE via RTCRtpScriptTransform and DTLS-SRTP" />
+      <br />
+      <em>Video Call with Worker-isolated Media E2EE (<code>RTCRtpScriptTransform</code> + <code>AES-256-GCM</code>) and DTLS-SRTP verification.</em>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## Features
 
-- **Zero accounts, zero persistence:** No sign-up, no database, and no message history on disk. Rooms live strictly in RAM and self-destruct when the **Inactivity Countdown** expires or the **Host** leaves.
-- **Browser-native E2EE + SAS verification:** Keys are negotiated directly between browsers via `ECDH P-256` and `AES-256-GCM` (Web Crypto API), hardened with an optional link secret in the `#k=` URL hash fragment (never sent to the server) and a Short Authentication String (SAS) verification modal.
+- **Zero accounts, zero persistence, ephemeral by design:** No sign-up, no database, and no message history on disk. Rooms, **Ephemeral Messages**, and cryptographic keys live strictly in RAM and self-destruct when the **Inactivity Countdown** expires (default 1 hour) or when the **Host** leaves.
+- **Hybrid Post-Quantum E2EE (`P256-MLKEM1024`) + SAS Hard Gate:** Keys are negotiated in 1 RTT between browsers using **`ECDH P-256`** + **`ML-KEM-1024`** (NIST FIPS 203 Category 5 via `@noble/post-quantum`), combined with **`SHA-384` / `HKDF-SHA384`** (NIST SP 800-227) and **`AES-256-GCM`**, bound to the mandatory `#k=` **Invite Secret** (never sent to the server) and a bilateral **SAS Code** Hard Gate before unlocking chat or video.
+- **Fail-closed Video Call E2EE (`RTCRtpScriptTransform`):** In **Normal Mode**, audio, camera, and screen sharing are encrypted frame-by-frame inside a Dedicated Web Worker using `RTCRtpScriptTransform` + `AES-256-GCM` over DTLS-SRTP, with encrypted WebRTC signaling and active post-handshake DTLS certificate verification. Browsers without `RTCRtpScriptTransform` are blocked fail-closed.
 - **Two operating modes:**
-  - **Normal Mode:** Ephemeral encrypted text messaging plus optional peer-to-peer **Video Call** (audio, camera, screen sharing, layouts) over WebRTC with configurable STUN/TURN.
-  - **Tor Mode:** Publishes the **Room** directly as an in-RAM v3 Onion Service (`ADD_ONION NEW:ED25519-V3 Flags=DiscardPK`) via a bundled C-Tor daemon and `lyrebird` pluggable transports (`Snowflake`, `obfs4`, `webtunnel`, `meek_lite`). **Video Call** is strictly blocked in Tor Mode to prevent IP/WebRTC leaks.
-- **Anti-surveillance UX:** Automatic screen-shield blur curtain, print blocking, optional session watermark, rotating in-RAM HMAC origin hashing (zero raw IP logs), and zero background update checks (*zero phone-home*).
+  - **Normal Mode:** Encrypted **Ephemeral Messages** plus optional peer-to-peer **Video Call** (audio, camera, screen sharing, layouts) over WebRTC with configurable STUN/TURN.
+  - **Tor Mode:** Publishes the **Room** directly as an in-RAM v3 Onion Service (`ADD_ONION NEW:ED25519-V3 Flags=DiscardPK`) via a bundled C-Tor daemon and `lyrebird` pluggable transports (`Snowflake`, `obfs4`, `webtunnel`, `meek_lite`). **Video Call** is strictly blocked in **Tor Mode** to prevent IP/WebRTC leaks.
+- **Anti-surveillance UX:** Automatic screen-shield blur curtain on focus loss, print/PDF blocking, optional session watermark, rotating in-RAM `HMAC-SHA256` origin hashing (zero raw IP logs), and zero background update checks (*zero phone-home*).
 - **Multilingual & themeable UI:** Available in `English`, `Português (Brasil)`, `Español`, and `简体中文`, with Light and Dark themes.
+
+---
+
+## Cryptographic Algorithms & PQC E2EE
+
+PULSO uses a defense-in-depth cryptographic architecture with no silent fallback to unencrypted modes (`WS_PROTOCOL_VERSION = 2`, suite `P256-MLKEM1024`). See [docs/SECURITY.md](./docs/SECURITY.md) for the full specification.
+
+| Layer | Algorithms & Primitives | Security Guarantees |
+| :--- | :--- | :--- |
+| **Invite Authorization (Server-Blind)** | 256-bit CSPRNG `#k=` · `HKDF-SHA256` · 256-bit `challengeNonce` (15s TTL) · `HMAC-SHA256` | The server only sees `joinAuthKey`; `#k=` never leaves the client URL hash and is scrubbed via `history.replaceState`. |
+| **Chat & Signaling Key Agreement** | **`ECDH P-256`** (`extractable: false`) + **`ML-KEM-1024`** (NIST FIPS 203 Category 5, pure TS, no WASM) | Hybrid PQ/T key exchange in 1 RTT; compatible with strict CSP and Tor Browser *Safer* level without WebAssembly. |
+| **Combiner, KDF & Transcript Binding** | **NIST SP 800-227 / CFRG** · **`SHA-384`** · **`HKDF-SHA384`** · **`HMAC-SHA384`** | 128-bit post-quantum collision resistance; keys bound to `transcript_v2` with bilateral `key_confirm` and authenticated PQ/T re-keying on 30s reconnects. |
+| **Ephemeral Chat & WebRTC Signaling** | **`AES-256-GCM`** (96-bit IV, max `2^31 - 1` ops/epoch) · monotonic `seq` + `AAD` | Separate keys per direction (`host-to-guest` / `guest-to-host`) and domain (`text` / `signal`); SDP, ICE, and DTLS fingerprints are hidden from the server. |
+| **Mutual Authentication (SAS Hard Gate)** | 48-bit **`HKDF-SHA384`** (12 hex chars `XXXX-XXXX-XXXX`) + **`HMAC-SHA384`** (`sas_confirm`) | Composer and **Video Call** remain locked until both participants confirm the **SAS Code**; rejection immediately purges keys and enters `mitm_blocked`. |
+| **Video Call Media Frames** | **`RTCRtpScriptTransform`** (Dedicated Web Worker) · **`AES-256-GCM`** · **`HKDF-SHA384`** | 4 independent directional media keys + 12-byte `mediaSalt` per `(callId, keyGeneration)`, RFC 9605-style 24-byte trailer (`VP8`, `VP9`, `Opus`, `AV1`, `H.264`), and 128-frame anti-replay window. |
+| **Transport & DTLS Verification** | **DTLS-SRTP** · `a=fingerprint:sha-256` (RFC 8122/8827) · active `RTCDtlsTransport` check | Rejects SDES/MD5/SHA-1; validates remote leaf certificate `SHA-256` digest after handshake; media stays encrypted even over untrusted TURN relays. |
+
+---
+
+## Ephemeral Lifecycle & Zero-Trace Guarantees
+
+Every piece of data in PULSO is designed to vanish cleanly once a conversation ends:
+
+- **In-RAM Room state & automatic self-destruction:** No accounts, no database, and no disk history. Each **Room** is governed by a visible **Inactivity Countdown** (default `3600000 ms` / 1 hour) and a 24-hour hard TTL; expiration, **Host** departure, or SAS rejection immediately purges all **Ephemeral Messages** and room credentials (`joinAuthKey`, single-use 256-bit `sessionToken`).
+- **Browser memory hygiene:** Immediately upon reading `#k=`, `history.replaceState` removes the room code and secret from the address bar. Temporary key material and buffers (`mlkemDk`, `mlkemSeed`, `mlkemSs`, `ecdhBytes`, `ssHybrid`, `mediaSalt`, plaintext/ciphertext buffers) are overwritten with `.fill(0)` in `finally` blocks, the **Guest** discards `#k=` after `Epoch 0`, and ending a **Video Call** calls `worker.terminate()`. *(Note: per [docs/SECURITY.md](./docs/SECURITY.md), JavaScript garbage collectors may temporarily retain transient heap copies in unprivileged browser memory.)*
+- **Zero raw IP logs & ephemeral Tor artifacts:** `Fastify` request logging is disabled (`logger: false`), rate limiting hashes origin IPs with an hourly-rotating in-RAM `HMAC-SHA256` key, and **Tor Mode** creates an ephemeral `ADD_ONION NEW:ED25519-V3 Flags=DiscardPK` service using a `0700` directory under `os.tmpdir()` (`pulso-tor-*`) wiped on startup and exit (including via **Stop and purge trace** in the desktop tray).
 
 ---
 
@@ -127,10 +178,10 @@ npm run start:tor
 
 ### 4. How to Use a Room
 
-1. **Create a Room:** Open the web interface (or let the desktop app open `127.0.0.1`), enter an optional temporary display name, choose **Normal Mode** or **Tor Mode** (locked automatically when launched via `PULSO Tor`), and click **Create Room**.
-2. **Invite the Guest:** Share the **Room Code** (`XXXX-XXXX`), the full invite link (`/?room=XXXX-XXXX#k=...` — keeping the `#k=` secret client-side), or the `.onion` link (in **Tor Mode**, opened by the Guest in Tor Browser).
-3. **Verify E2EE:** Open the **Verify encryption** (SAS) modal and compare the short verification code over a trusted out-of-band channel.
-4. **Communicate & Purge:** Exchange encrypted **Ephemeral Messages** (and start a **Video Call** in **Normal Mode** after previewing local devices). Activity resets or manually renewing the **Inactivity Countdown** keeps the Room alive; leaving, closing the desktop **Instance** via **Stop and purge trace**, or letting the countdown reach zero purges all Room state from RAM and wipes temporary files.
+1. **Create a Room:** Open the web interface (or let the desktop app open `127.0.0.1`), enter an optional temporary display name, choose **Normal Mode** or **Tor Mode** (locked automatically when launched via `PULSO Tor`), and click **Create new room**.
+2. **Invite the Guest:** Share the full invite link (`/?room=XXXX-XXXX#k=...`) or compact invite (`XXXX-XXXX.<secret>`) over a trusted channel — `#k=` is mandatory (`invalid_invite` rejects bare room codes) and never leaves the client. In **Tor Mode**, share the `.onion` invite for the **Guest** to open in Tor Browser.
+3. **Confirm the SAS Code (Hard Gate):** Both participants compare the 12-character **SAS Code** over an independent channel and click **Codes match**. Sending **Ephemeral Messages** or starting a **Video Call** stays blocked until bilateral confirmation completes.
+4. **Communicate & Purge:** Exchange PQ/T-encrypted **Ephemeral Messages** (and start a **Video Call** with Worker-isolated `RTCRtpScriptTransform` E2EE in **Normal Mode** after previewing local devices). Activity resets or manually renewing the **Inactivity Countdown** keeps the **Room** alive; leaving, closing the desktop **Instance** via **Stop and purge trace**, or letting the countdown reach zero purges all **Room** state from RAM and wipes temporary files.
 
 ---
 
@@ -159,7 +210,7 @@ npm run start:tor
 └── fly.toml              # 1-click Fly.io configuration
 ```
 
-**Core stack:** TypeScript · React 19 · Vite 6 · Tailwind CSS 4 · Fastify 5 · `@fastify/websocket` · Web Crypto API · WebRTC · C-Tor + `lyrebird` · `cloudflared` · Tauri v2 · Node.js 22 LTS SEA · Docker Distroless · Caddy · `coturn` · Vitest · Playwright.
+**Core stack:** TypeScript · React 19 · Vite 6 · Tailwind CSS 4 · Fastify 5 · `@fastify/websocket` · Web Crypto API · `@noble/post-quantum` (`ML-KEM-1024`) · WebRTC (`RTCRtpScriptTransform`) · C-Tor + `lyrebird` · `cloudflared` · Tauri v2 · Node.js 22 LTS SEA · Docker Distroless · Caddy · `coturn` · Vitest · Playwright.
 
 ---
 

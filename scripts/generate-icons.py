@@ -9,7 +9,22 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
-from PIL import Image, ImageDraw
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from PIL import Image
+
+
+def _import_pillow():
+    """Import Pillow lazily so pure-SVG helpers work without raster dependencies."""
+    try:
+        from PIL import Image, ImageDraw
+    except ModuleNotFoundError as exc:
+        raise SystemExit(
+            "Pillow (PIL) is required for raster icon generation. "
+            "Install it with `pip install pillow` or `sudo apt-get install python3-pil`."
+        ) from exc
+    return Image, ImageDraw
 
 # Single source of truth for palette, geometry, and layout proportions.
 BG_HEX = "#111B21"
@@ -176,6 +191,7 @@ def supersample_factor(size: int) -> int:
 
 def solid_rgba(size: int, rgb: tuple[int, int, int], alpha: Image.Image) -> Image.Image:
     """Create an RGBA image with uniform RGB channels and the supplied 8-bit alpha mask."""
+    Image, _ = _import_pillow()
     r = Image.new("L", (size, size), rgb[0])
     g = Image.new("L", (size, size), rgb[1])
     b = Image.new("L", (size, size), rgb[2])
@@ -194,6 +210,7 @@ def render_pulse_mask(
     (exact Minkowski sum with a disk of radius stroke_width/2) on a supersampled
     mask, avoiding Pillow ImageDraw.line(joint='curve') artifacts on sharp peaks.
     """
+    Image, ImageDraw = _import_pillow()
     ss = supersample_factor(size)
     hi = size * ss
     unit_scale = hi / 64.0
@@ -238,6 +255,7 @@ def render_pulse_mask(
 
 def render_squircle_mask(size: int, fill_ratio: float) -> Image.Image:
     """Render the continuous squircle into an 8-bit grayscale ('L') mask."""
+    Image, ImageDraw = _import_pillow()
     ss = supersample_factor(size)
     hi = size * ss
     mask_hi = Image.new("L", (hi, hi), 0)
@@ -249,6 +267,7 @@ def render_squircle_mask(size: int, fill_ratio: float) -> Image.Image:
 
 def render_app_icon(size: int, squircle_fill_ratio: float) -> Image.Image:
     """Render an RGBA app icon with solid #111B21 squircle and #00A884 pulse."""
+    Image, _ = _import_pillow()
     pulse_scale = APP_PULSE_SCALE * (squircle_fill_ratio / APP_SQUIRCLE_FILL_RATIO)
     squircle_alpha = render_squircle_mask(size, squircle_fill_ratio)
     pulse_alpha = render_pulse_mask(size, pulse_scale, APP_STROKE_WIDTH_64)

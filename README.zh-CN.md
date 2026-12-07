@@ -8,7 +8,7 @@
 
 [![许可证: MIT](https://img.shields.io/badge/License-MIT-5B3DF5.svg)](./LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js-22%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
-[![E2EE](https://img.shields.io/badge/E2EE-ECDH%20P--256%20%2B%20AES--256--GCM-0EA5E9)](#安全隐私与威胁模型)
+[![E2EE](https://img.shields.io/badge/E2EE-P256--MLKEM1024%20%2B%20AES--256--GCM-0EA5E9)](#密码学算法与后量子端到端加密)
 [![Tor](https://img.shields.io/badge/Tor-Onion%20v3%20%2B%20lyrebird-7D4698?logo=torproject&logoColor=white)](./docs/tor-mode.md)
 [![语言](https://img.shields.io/badge/%E8%AF%AD%E8%A8%80-EN%20%7C%20PT--BR%20%7C%20ES%20%7C%20%E4%B8%AD%E6%96%87-1E293B)](#多语言文档)
 
@@ -23,19 +23,70 @@
 
 ---
 
-**PULSO** 是一款开源的即时阅后即焚 1:1 通信应用，面向高隐私需求的对话场景。两位**参与者**（**房主**与**访客**）通过简短的**房间码**（`XXXX-XXXX`）在纯内存隔离的**房间**中通信，支持浏览器原生端到端加密、**普通模式**下的可选 WebRTC **视频通话**，或以纯文本 **Tor 模式**直接发布为临时 v3 `.onion` 洋葱服务。
+**PULSO** 是一款开源的即时阅后即焚 1:1 通信应用，面向高隐私需求的对话场景。两位**参与者**（**房主**与**访客**）通过简短的**房间码**（`XXXX-XXXX`）在纯内存隔离的**房间**中通信，采用混合后量子端到端加密（`P256-MLKEM1024` + `AES-256-GCM`）、强制双向 **SAS 安全码**核验，支持**普通模式**下应用层加密的可选 WebRTC **视频通话**，或以纯文本 **Tor 模式**直接发布为临时 v3 `.onion` 洋葱服务。
+
+---
+
+## 应用截图
+
+<p align="center">
+  <img src="./docs/design/screenshot-home.png" alt="PULSO 主界面展示创建/加入房间以及普通模式和 Tor 模式选择" width="88%" />
+</p>
+<p align="center"><em>主界面 — 通过普通模式或 Tor 模式创建或加入纯内存阅后即焚房间。</em></p>
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="./docs/design/screenshot-room.png" alt="PULSO 已验证 P256-MLKEM1024 的阅后即焚聊天房间与非活动倒计时" />
+      <br />
+      <em>已完成 <code>P256-MLKEM1024</code> 与 SAS 校验的阅后即焚房间及非活动倒计时。</em>
+    </td>
+    <td width="50%" align="center">
+      <img src="./docs/design/screenshot-video-call.png" alt="PULSO 视频通话界面展示基于 RTCRtpScriptTransform 与 DTLS-SRTP 的媒体端到端加密" />
+      <br />
+      <em>Web Worker 隔离的媒体 E2EE 视频通话（<code>RTCRtpScriptTransform</code> + <code>AES-256-GCM</code>）及 DTLS-SRTP 校验状态。</em>
+    </td>
+  </tr>
+</table>
 
 ---
 
 ## 核心特性
 
-- **零账号、零持久化：** 无需注册，无数据库，不落盘任何消息。房间状态仅保存在内存中，当**非活动倒计时**归零或**房主**离开时自动销毁。
-- **浏览器原生 E2EE + SAS 校验：** 基于 Web Crypto API（`ECDH P-256` + `AES-256-GCM`）在浏览器间协商密钥，结合 URL `#k=` 哈希片段密钥（永不发送至服务器）以及短认证码（SAS）核验弹窗。
+- **零账号、零持久化、原生阅后即焚：** 无需注册，无数据库，不落盘任何消息。房间状态、**阅后即焚消息**与会话密钥仅存于内存中，当**非活动倒计时**归零（默认 1 小时）或**房主**离开时自动彻底销毁。
+- **混合后量子 E2EE（`P256-MLKEM1024`）+ SAS 强验证门禁：** 浏览器间在 1 RTT 内通过 **`ECDH P-256`** + **`ML-KEM-1024`**（NIST FIPS 203 Level 5，基于 `@noble/post-quantum` 纯 TypeScript 实现）协商密钥，结合 **`SHA-384` / `HKDF-SHA384`**（NIST SP 800-227）与 **`AES-256-GCM`**，并与强制性的 URL `#k=` 邀请密钥（永不发往服务器）以及双向 **SAS 安全码**强门禁绑定。
+- **Fail-closed 视频通话媒体 E2EE（`RTCRtpScriptTransform`）：** 在**普通模式**下，音频、摄像头与屏幕共享均在独立 Dedicated Web Worker 中通过 `RTCRtpScriptTransform` + `AES-256-GCM` 逐帧加密后再经 DTLS-SRTP 传输，配合端到端加密的 WebRTC 信令与握手后 DTLS 证书主动校验；不支持 `RTCRtpScriptTransform` 的浏览器会被直接阻断（*fail-closed*）。
 - **两种运行模式：**
   - **普通模式：** 加密阅后即焚文本消息 + 可选 WebRTC 点对点**视频通话**（音频、摄像头、屏幕共享与多种布局），支持自定义 STUN/TURN。
   - **Tor 模式：** 通过内置 C-Tor 守护进程与 `lyrebird` 可插拔传输（`Snowflake`、`obfs4`、`webtunnel`、`meek_lite`），直接将**房间**发布为纯内存 v3 Onion Service（`ADD_ONION NEW:ED25519-V3 Flags=DiscardPK`），并严格禁用**视频通话**以防 WebRTC 泄露真实 IP。
-- **防监控设计：** 失焦自动模糊防窥幕布、打印拦截、可选会话水印、内存内按小时轮换的 HMAC-SHA256 来源哈希（无明文 IP 日志），以及彻底的**零后台回连（zero phone-home）**策略。
+- **防监控设计：** 失焦自动模糊防窥幕布、打印/PDF 拦截、可选会话水印、内存内按小时轮换的 `HMAC-SHA256` 来源哈希（无明文 IP 日志），以及彻底的**零后台回连（zero phone-home）**策略。
 - **多语言与主题：** 支持 `简体中文`、`English`、`Português (Brasil)` 与 `Español`，提供浅色与深色主题。
+
+---
+
+## 密码学算法与后量子端到端加密
+
+PULSO 采用纵深防御密码学架构，绝不静默降级为未加密模式（`WS_PROTOCOL_VERSION = 2`，套件 `P256-MLKEM1024`）。完整技术规范请见 [docs/SECURITY.md](./docs/SECURITY.md)。
+
+| 层级 | 算法与密码原语 | 安全保障 |
+| :--- | :--- | :--- |
+| **入房鉴权（服务器盲知）** | 256 位 CSPRNG `#k=` · `HKDF-SHA256` · 256 位 `challengeNonce` (15秒) · `HMAC-SHA256` | 服务器仅获知 `joinAuthKey`；邀请密钥 `#k=` 永不离开客户端且读取后即通过 `history.replaceState` 清除。 |
+| **聊天与信令密钥协商** | **`ECDH P-256`**（`extractable: false`）+ **`ML-KEM-1024`**（NIST FIPS 203 五级，纯 TS 无 WASM） | 1 RTT 混合后量子/传统密钥交换；无需 WebAssembly，兼容严格 `CSP` 与 Tor Browser *Safer* 安全级别。 |
+| **密钥混合、KDF 与对话绑定** | **NIST SP 800-227 / CFRG** · **`SHA-384`** · **`HKDF-SHA384`** · **`HMAC-SHA384`** | 128 位后量子抗碰撞强度；密钥绑定至 `transcript_v2` 并经双向 `key_confirm`，支持 30 秒断线重连时的已认证 PQ/T 密钥轮换。 |
+| **阅后即焚聊天与 WebRTC 信令** | **`AES-256-GCM`**（96 位 IV，单轮上限 `2^31 - 1`）· 单调递增 `seq` + `AAD` | 按方向（`host-to-guest` / `guest-to-host`）与域（`text` / `signal`）严格隔离密钥；SDP、ICE 与 DTLS 指纹对服务器不可见。 |
+| **双向身份核验（SAS 强门禁）** | 48 位 **`HKDF-SHA384`**（12 位十六进制 `XXXX-XXXX-XXXX`）+ **`HMAC-SHA384`** (`sas_confirm`) | 双方确认 **SAS 安全码**前锁定消息发送与**视频通话**；拒绝确认立即销毁全部密钥并进入 `mitm_blocked`。 |
+| **视频通话媒体帧加密** | **`RTCRtpScriptTransform`**（Dedicated Web Worker）· **`AES-256-GCM`** · **`HKDF-SHA384`** | 每次 `(callId, keyGeneration)` 派生 4 把独立媒体密钥与 12 字节 `mediaSalt`、24 字节 RFC 9605 风格帧尾（支持 `VP8`、`VP9`、`Opus`、`AV1`、`H.264`）及 128 帧防重放滑窗。 |
+| **传输安全与 DTLS 校验** | **DTLS-SRTP** · `a=fingerprint:sha-256`（RFC 8122/8827）· `RTCDtlsTransport` 主动验证 | 禁用 SDES/MD5/SHA-1；握手后主动校验对端叶证书 `SHA-256` 摘要；即使经不可信 TURN 中继转发，音视频仍保持端到端加密。 |
+
+---
+
+## 信息瞬时生命周期与零痕迹机制
+
+PULSO 中的每一项敏感数据均设计为在会话结束后彻底消逝：
+
+- **纯内存房间与自动自毁：** 零账号、零数据库、零本地消息历史。房间由可见的**非活动倒计时**（默认 `3600000 ms` / 1 小时）与 24 小时绝对上限控制；倒计时归零、**房主**离开或 SAS 校验失败时，所有**阅后即焚消息**与凭证（`joinAuthKey`、一次性 256 位 `sessionToken`）立即清除。
+- **浏览器内存卫生：** 读取 `#k=` 后立即执行 `history.replaceState` 擦除地址栏中的房间码与密钥；临时密钥与明文缓冲区（`mlkemDk`、`mlkemSeed`、`mlkemSs`、`ecdhBytes`、`ssHybrid`、`mediaSalt` 及加解密缓冲）在 `finally` 块中执行 `.fill(0)` 覆写；**访客**在完成 `Epoch 0` 后即销毁 `#k=`；结束**视频通话**时调用 `worker.terminate()` 销毁 Worker。（*透明说明，详见 [docs/SECURITY.md](./docs/SECURITY.md)：非特权浏览器沙箱中的 JavaScript 垃圾回收器在回收前可能短暂保留堆副本。*）
+- **零明文 IP 日志与临时 Tor 清理：** 禁用 `Fastify` 请求日志（`logger: false`），限流层使用内存按小时轮换的 `HMAC-SHA256` 哈希来源 IP；**Tor 模式**通过 `ADD_ONION NEW:ED25519-V3 Flags=DiscardPK` 创建临时服务，仅在 `os.tmpdir()` 下使用 `0700` 目录（`pulso-tor-*`），并在启动与退出（含桌面端托盘**关闭并清除痕迹**）时彻底删除。
 
 ---
 
@@ -127,10 +178,10 @@ npm run start:tor
 
 ### 4. 如何使用房间
 
-1. **创建房间：** 打开 Web 界面（或由桌面端自动在默认浏览器打开 `127.0.0.1`），可选填写临时昵称，选择**普通模式**或 **Tor 模式**（由 **PULSO Tor** 启动时自动锁定），点击**创建房间**。
-2. **邀请访客：** 分享**房间码**（`XXXX-XXXX`）、完整邀请链接（`/?room=XXXX-XXXX#k=...`，密钥 `#k=` 仅保留在客户端）或 `.onion` 地址（**Tor 模式**下由访客在 Tor Browser 中打开）。
-3. **核验加密：** 打开 SAS 安全码校验弹窗，通过可信带外渠道核对短验证码。
-4. **通信与清除：** 交换端到端加密的阅后即焚消息（在**普通模式**下预览音视频设备后可开启**视频通话**）。互动或手动续期会重置**非活动倒计时**；离开房间、在桌面端点击 **关闭并清除痕迹** 或倒计时结束时，所有内存状态与临时文件将被彻底清除。
+1. **创建房间：** 打开 Web 界面（或由桌面端自动在默认浏览器打开 `127.0.0.1`），可选填写临时昵称，选择**普通模式**或 **Tor 模式**（由 **PULSO Tor** 启动时自动锁定），点击**创建新房间**。
+2. **邀请访客：** 通过可信渠道分享完整邀请链接（`/?room=XXXX-XXXX#k=...`）或紧凑邀请码（`XXXX-XXXX.<secret>`）——密钥 `#k=` 为强制项（仅输入房间码会被 `invalid_invite` 拒绝）且永不发往服务器。**Tor 模式**下请分享 `.onion` 邀请链接并由**访客**在 Tor Browser 中打开。
+3. **确认 SAS 安全码（强门禁）：** 双方通过独立渠道核对 12 位 **SAS 安全码**并点击**代码一致**。在双方完成确认前，**阅后即焚消息**发送与**视频通话**均保持锁定。
+4. **通信与清除：** 交换经 `P256-MLKEM1024` 加密的**阅后即焚消息**（在**普通模式**下预览音视频设备后可开启基于 Web Worker `RTCRtpScriptTransform` 的端到端加密**视频通话**）。互动或手动续期会重置**非活动倒计时**；离开房间、在桌面端点击 **关闭并清除痕迹** 或倒计时结束时，所有内存状态与临时文件将被彻底清除。
 
 ---
 
@@ -159,7 +210,7 @@ npm run start:tor
 └── fly.toml              # Fly.io 一键部署配置
 ```
 
-**技术栈：** TypeScript · React 19 · Vite 6 · Tailwind CSS 4 · Fastify 5 · `@fastify/websocket` · Web Crypto API · WebRTC · C-Tor + `lyrebird` · `cloudflared` · Tauri v2 · Node.js 22 LTS SEA · Docker Distroless · Caddy · `coturn` · Vitest · Playwright。
+**技术栈：** TypeScript · React 19 · Vite 6 · Tailwind CSS 4 · Fastify 5 · `@fastify/websocket` · Web Crypto API · `@noble/post-quantum` (`ML-KEM-1024`) · WebRTC (`RTCRtpScriptTransform`) · C-Tor + `lyrebird` · `cloudflared` · Tauri v2 · Node.js 22 LTS SEA · Docker Distroless · Caddy · `coturn` · Vitest · Playwright。
 
 ---
 
